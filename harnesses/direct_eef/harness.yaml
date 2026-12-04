@@ -36,26 +36,37 @@ tools:
     mapping:
       target_kind: robot_action
       template: |
+        {% set dev = args.get("arm") if args.get("arm") is not none else default_arm %}
+        {% set mode = args.get("mode") if args.get("mode") is not none else "absolute" %}
+        {% set frame = args.get("frame") if args.get("frame") is not none else "world" %}
+        {% set pos = args.get("position") %}
+        {% if pos is none %}
+          {{ fail("move_pose requires 'position' as [x, y, z]") }}
+        {% endif %}
         {% if args.get("quaternion_wxyz") is not none %}
           {% set q = args.quaternion_wxyz %}
         {% elif args.get("rpy_rad") is not none %}
           {% set q = args.rpy_rad | rpy_rad_to_quat %}
-        {% else %}
+        {% elif mode == "delta" %}
           {% set q = identity_quat %}
+        {% elif obs is not none and dev in obs.devices %}
+          {% set q = obs.devices[dev].grasp_site_pose.quaternion | list %}
+        {% else %}
+          {{ fail("move_pose in mode='absolute' requires quaternion_wxyz or rpy_rad when no prior observation is available") }}
         {% endif %}
         kind: pose
         expected_state_version: {{ state_version | tojson }}
         arms:
-          {{ args.get("arm", default_arm) }}:
-            mode: {{ args.get("mode", "absolute") }}
-            frame: {{ args.get("frame", "world") }}
+          {{ dev | tojson }}:
+            mode: {{ mode | tojson }}
+            frame: {{ frame | tojson }}
             pose:
-              position: {{ args.position | tojson }}
+              position: {{ pos | tojson }}
               quaternion: {{ q | tojson }}
             gripper: {{ args.get("gripper") | tojson }}
         guard:
-          profile: {{ args.get("profile", "approach") }}
-          max_control_steps: {{ args.get("max_steps", 25) }}
+          profile: {{ (args.get("profile") if args.get("profile") is not none else "approach") | tojson }}
+          max_control_steps: {{ (args.get("max_steps") if args.get("max_steps") is not none else 25) | tojson }}
 
   - name: move_trajectory
     description: Execute a smooth 3D pose trajectory (waypoints or clamped B-spline control points).
@@ -76,18 +87,22 @@ tools:
     mapping:
       target_kind: robot_action
       template: |
-        {% set dev = args.get("arm", default_arm) %}
+        {% set dev = args.get("arm") if args.get("arm") is not none else default_arm %}
+        {% set pts = args.get("points") %}
+        {% if pts is none %}
+          {{ fail("move_trajectory requires non-empty 'points'") }}
+        {% endif %}
         kind: trajectory
         expected_state_version: {{ state_version | tojson }}
         space: eef_pose
-        representation: {{ args.get("representation", "bspline_control_points") }}
+        representation: {{ (args.get("representation") if args.get("representation") is not none else "bspline_control_points") | tojson }}
         tracks:
-          {{ dev }}: {{ args.points | tojson }}
+          {{ dev | tojson }}: {{ pts | tojson }}
         {% if args.get("grippers") is not none %}
         grippers:
-          {{ dev }}: {{ args.grippers | tojson }}
+          {{ dev | tojson }}: {{ args.grippers | tojson }}
         {% endif %}
-        num_samples: {{ args.get("num_samples", 16) }}
+        num_samples: {{ (args.get("num_samples") if args.get("num_samples") is not none else 16) | tojson }}
 
   - name: set_gripper
     description: Set gripper jaw opening (0.0=closed, 1.0=open).
@@ -103,13 +118,18 @@ tools:
     mapping:
       target_kind: robot_action
       template: |
+        {% set dev = args.get("arm") if args.get("arm") is not none else default_arm %}
+        {% set opening = args.get("opening") %}
+        {% if opening is none %}
+          {{ fail("set_gripper requires 'opening' in [0.0, 1.0]") }}
+        {% endif %}
         kind: device
         expected_state_version: {{ state_version | tojson }}
-        device: {{ args.get("arm", default_arm) }}
+        device: {{ dev | tojson }}
         op: set_gripper
         params:
-          opening: {{ args.opening }}
-        steps: {{ args.get("steps", 6) }}
+          opening: {{ opening | tojson }}
+        steps: {{ (args.get("steps") if args.get("steps") is not none else 6) | tojson }}
 
   - name: finish
     description: End the episode once the task is complete.

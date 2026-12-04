@@ -48,7 +48,8 @@ tools:
   - name: move_eef
     description: >
       Command absolute world-frame grasp-point targets for left and/or right arms in one call.
-      Omit an arm's keys to leave it untouched; omit *_gripper to preserve retained grip.
+      Omit an arm's keys to leave it untouched; omitted pose/orientation fields hold the arm's
+      current pose when available; omit *_gripper to preserve retained grip.
     required_action_kind: pose
     parameters:
       type: object
@@ -73,6 +74,7 @@ tools:
       template: |
         {% set left_dev = "left_arm" if "left_arm" in arms else ("left" if "left" in arms else arms[0]) %}
         {% set right_dev = "right_arm" if "right_arm" in arms else ("right" if "right" in arms else arms[1]) %}
+        {% set active = namespace(count=0) %}
         kind: pose
         expected_state_version: {{ state_version | tojson }}
         arms:
@@ -80,21 +82,44 @@ tools:
           {% set px = args.get(prefix ~ "_x") %}
           {% set py = args.get(prefix ~ "_y") %}
           {% set pz = args.get(prefix ~ "_z") %}
+          {% set rr = args.get(prefix ~ "_roll") %}
+          {% set pp = args.get(prefix ~ "_pitch") %}
+          {% set yy = args.get(prefix ~ "_yaw") %}
           {% set gr = args.get(prefix ~ "_gripper") %}
-          {% if px is not none or gr is not none %}
-          {{ target_dev }}:
+          {% set has_any_pose = px is not none or py is not none or pz is not none or rr is not none or pp is not none or yy is not none %}
+          {% set has_full_pos = px is not none and py is not none and pz is not none %}
+          {% set has_any_ori = rr is not none or pp is not none or yy is not none %}
+          {% if has_any_pose or gr is not none %}
+            {% set active.count = active.count + 1 %}
+            {% set cur_fb = obs.devices.get(target_dev) if obs is not none else none %}
+            {% if has_any_pose and not has_full_pos and cur_fb is none %}
+              {{ fail(prefix ~ " arm requires all three of " ~ prefix ~ "_x, " ~ prefix ~ "_y, " ~ prefix ~ "_z when setting pose without prior observation") }}
+            {% endif %}
+          {{ target_dev | tojson }}:
             mode: absolute
             frame: world
-            {% if px is not none and py is not none and pz is not none %}
+            {% if has_any_pose %}
+              {% set tx = px if px is not none else cur_fb.grasp_site_pose.position[0] %}
+              {% set ty = py if py is not none else cur_fb.grasp_site_pose.position[1] %}
+              {% set tz = pz if pz is not none else cur_fb.grasp_site_pose.position[2] %}
+              {% if not has_any_ori and cur_fb is not none %}
+                {% set q = cur_fb.grasp_site_pose.quaternion | list %}
+              {% else %}
+                {% set cur_ori = (cur_fb.grasp_site_pose.quaternion | quat_to_rpy_deg) if cur_fb is not none else {"roll_deg": 180.0, "pitch_deg": 0.0, "yaw_deg": 0.0} %}
+                {% set q = [rr if rr is not none else cur_ori.roll_deg, pp if pp is not none else cur_ori.pitch_deg, yy if yy is not none else cur_ori.yaw_deg] | rpy_deg_to_quat %}
+              {% endif %}
             pose:
-              position: [{{ px }}, {{ py }}, {{ pz }}]
-              quaternion: {{ [args.get(prefix ~ "_roll", 180.0), args.get(prefix ~ "_pitch", 0.0), args.get(prefix ~ "_yaw", 0.0)] | rpy_deg_to_quat | tojson }}
+              position: {{ [tx, ty, tz] | tojson }}
+              quaternion: {{ q | tojson }}
             {% else %}
             pose: null
             {% endif %}
             gripper: {{ gr | tojson }}
           {% endif %}
         {% endfor %}
+        {% if active.count == 0 %}
+          {{ fail("move_eef requires at least one left_* or right_* target field") }}
+        {% endif %}
         guard:
           profile: standard
           max_control_steps: 20

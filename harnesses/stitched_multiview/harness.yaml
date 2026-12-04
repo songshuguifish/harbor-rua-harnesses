@@ -51,15 +51,25 @@ tools:
     mapping:
       target_kind: robot_action
       template: |
+        {% set dev = args.get("arm") if args.get("arm") is not none else default_arm %}
+        {% set px = args.get("x") %}
+        {% set py = args.get("y") %}
+        {% set pz = args.get("z") %}
+        {% if px is none or py is none or pz is none %}
+          {{ fail("move_arm requires x, y, and z coordinates") }}
+        {% endif %}
+        {% set rr = args.get("roll") if args.get("roll") is not none else 180.0 %}
+        {% set pp = args.get("pitch") if args.get("pitch") is not none else 0.0 %}
+        {% set yy = args.get("yaw") if args.get("yaw") is not none else 0.0 %}
         kind: pose
         expected_state_version: {{ state_version | tojson }}
         arms:
-          {{ args.get("arm", default_arm) }}:
+          {{ dev | tojson }}:
             mode: absolute
             frame: world
             pose:
-              position: [{{ args.x }}, {{ args.y }}, {{ args.z }}]
-              quaternion: {{ [args.get("roll", 180.0), args.get("pitch", 0.0), args.get("yaw", 0.0)] | rpy_deg_to_quat | tojson }}
+              position: {{ [px, py, pz] | tojson }}
+              quaternion: {{ [rr, pp, yy] | rpy_deg_to_quat | tojson }}
             gripper: {{ args.get("gripper") | tojson }}
         guard:
           profile: approach

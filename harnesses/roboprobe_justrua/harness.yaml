@@ -50,8 +50,9 @@ tools:
   - name: move_eef
     description: >
       Command absolute world-frame grasp-point targets for one or more arms in one call.
-      Provide x, y, z (and roll, pitch, yaw in degrees) to move an arm; omit pose fields
-      to only change gripper; omit gripper to preserve retained grip.
+      Provide x, y, z (and optionally roll, pitch, yaw in degrees; omitted pose/orientation
+      fields hold the arm's current pose when available); omit all pose fields to only
+      change gripper; omit gripper to preserve retained grip.
     required_action_kind: pose
     parameters:
       type: object
@@ -74,27 +75,53 @@ tools:
     mapping:
       target_kind: robot_action
       template: |
+        {% if args.get("arms") is not mapping or not args.arms %}
+          {{ fail("move_eef requires a non-empty 'arms' object keyed by arm name") }}
+        {% endif %}
         kind: pose
         expected_state_version: {{ state_version | tojson }}
         arms:
         {% for arm_name, a in args.arms.items() %}
+          {% if a is not mapping %}
+            {{ fail("Target for arm '" ~ arm_name ~ "' must be an object") }}
+          {% endif %}
           {% set px = a.get("x") %}
           {% set py = a.get("y") %}
           {% set pz = a.get("z") %}
+          {% set rr = a.get("roll") %}
+          {% set pp = a.get("pitch") %}
+          {% set yy = a.get("yaw") %}
           {% set gr = a.get("gripper") %}
-          {% if px is not none or gr is not none %}
-          {{ arm_name }}:
+          {% set has_any_pose = px is not none or py is not none or pz is not none or rr is not none or pp is not none or yy is not none %}
+          {% set has_full_pos = px is not none and py is not none and pz is not none %}
+          {% set has_any_ori = rr is not none or pp is not none or yy is not none %}
+          {% if not has_any_pose and gr is none %}
+            {{ fail("Arm '" ~ arm_name ~ "' must specify pose fields and/or gripper") }}
+          {% endif %}
+          {% set cur_fb = obs.devices.get(arm_name) if obs is not none else none %}
+          {% if has_any_pose and not has_full_pos and cur_fb is none %}
+            {{ fail("Arm '" ~ arm_name ~ "' requires all three of x, y, z when setting pose without prior observation") }}
+          {% endif %}
+          {{ arm_name | tojson }}:
             mode: absolute
             frame: world
-            {% if px is not none and py is not none and pz is not none %}
+            {% if has_any_pose %}
+              {% set tx = px if px is not none else cur_fb.grasp_site_pose.position[0] %}
+              {% set ty = py if py is not none else cur_fb.grasp_site_pose.position[1] %}
+              {% set tz = pz if pz is not none else cur_fb.grasp_site_pose.position[2] %}
+              {% if not has_any_ori and cur_fb is not none %}
+                {% set q = cur_fb.grasp_site_pose.quaternion | list %}
+              {% else %}
+                {% set cur_ori = (cur_fb.grasp_site_pose.quaternion | quat_to_rpy_deg) if cur_fb is not none else {"roll_deg": 180.0, "pitch_deg": 0.0, "yaw_deg": 0.0} %}
+                {% set q = [rr if rr is not none else cur_ori.roll_deg, pp if pp is not none else cur_ori.pitch_deg, yy if yy is not none else cur_ori.yaw_deg] | rpy_deg_to_quat %}
+              {% endif %}
             pose:
-              position: [{{ px }}, {{ py }}, {{ pz }}]
-              quaternion: {{ [a.get("roll", 180.0), a.get("pitch", 0.0), a.get("yaw", 0.0)] | rpy_deg_to_quat | tojson }}
+              position: {{ [tx, ty, tz] | tojson }}
+              quaternion: {{ q | tojson }}
             {% else %}
             pose: null
             {% endif %}
             gripper: {{ gr | tojson }}
-          {% endif %}
         {% endfor %}
         guard:
           profile: standard

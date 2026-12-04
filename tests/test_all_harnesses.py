@@ -776,3 +776,113 @@ def test_trajectory_act_robodojo_protocol_partial_hold_and_rejections() -> None:
     assert isinstance(rr_dir.action, PoseAction)
     assert rr_dir.action.arms["left_arm"].frame == "world"
     assert validate_robot_action(rr_dir.action, robot_root_spec) is None
+
+
+def test_yaml_harnesses_handle_partial_pose_hold_and_malformed_args() -> None:
+    dojo_spec, dojo_obs = _make_robodojo_dual_arm_spec_and_obs()
+    left_pose = dojo_obs.devices["left_arm"].grasp_site_pose
+
+    # 1. roboprobe_justrua universal
+    jr = load_harness(HARNESSES_DIR / "roboprobe_justrua" / "harness.yaml")
+    # Stateless partial pose / malformed args raise ValueError (not silent drop)
+    with pytest.raises(ValueError):
+        jr.compile_call("move_eef", {}, dojo_spec, state_version=0)
+    with pytest.raises(ValueError):
+        jr.compile_call("move_eef", {"arms": ["bad"]}, dojo_spec, state_version=0)
+    with pytest.raises(ValueError, match="requires all three"):
+        jr.compile_call(
+            "move_eef", {"arms": {"left_arm": {"y": 0.15}}}, dojo_spec, state_version=0
+        )
+    with pytest.raises(ValueError, match="requires all three"):
+        jr.compile_call(
+            "move_eef",
+            {"arms": {"left_arm": {"x": 0.2, "gripper": 0.5}}},
+            dojo_spec,
+            state_version=0,
+        )
+    # After an observation, omitted pose/orientation components hold current state
+    jr.format_observation(dojo_obs, dojo_spec)
+    jr_y_only = jr.compile_call(
+        "move_eef", {"arms": {"left_arm": {"y": 0.15}}}, dojo_spec, state_version=0
+    )
+    assert isinstance(jr_y_only.action, PoseAction)
+    assert jr_y_only.action.arms["left_arm"].pose is not None
+    assert jr_y_only.action.arms["left_arm"].pose.position == pytest.approx(
+        (left_pose.position[0], 0.15, left_pose.position[2])
+    )
+    assert jr_y_only.action.arms["left_arm"].pose.quaternion == pytest.approx(
+        left_pose.quaternion
+    )
+
+    # 2. roboprobe_justrua dual_arm_flat
+    jr_flat = load_harness(HARNESSES_DIR / "roboprobe_justrua" / "dual_arm_flat.yaml")
+    with pytest.raises(ValueError):
+        jr_flat.compile_call("move_eef", {}, dojo_spec, state_version=0)
+    with pytest.raises(ValueError, match="requires all three"):
+        jr_flat.compile_call("move_eef", {"left_y": 0.15}, dojo_spec, state_version=0)
+    jr_flat.format_observation(dojo_obs, dojo_spec)
+    jr_flat_y = jr_flat.compile_call(
+        "move_eef", {"left_y": 0.15}, dojo_spec, state_version=0
+    )
+    assert isinstance(jr_flat_y.action, PoseAction)
+    assert jr_flat_y.action.arms["left_arm"].pose is not None
+    assert jr_flat_y.action.arms["left_arm"].pose.position == pytest.approx(
+        (left_pose.position[0], 0.15, left_pose.position[2])
+    )
+    assert jr_flat_y.action.arms["left_arm"].pose.quaternion == pytest.approx(
+        left_pose.quaternion
+    )
+
+    # 3. direct_eef: absolute mode never silently snaps to identity_quat
+    direct = load_harness(HARNESSES_DIR / "direct_eef" / "harness.yaml")
+    with pytest.raises(ValueError, match="requires quaternion_wxyz or rpy_rad"):
+        direct.compile_call(
+            "move_pose",
+            {"arm": "left_arm", "position": [0.2, 0.2, 0.3]},
+            dojo_spec,
+            state_version=0,
+        )
+    # Delta mode without orientation uses identity_quat (zero rotation delta)
+    d_delta = direct.compile_call(
+        "move_pose",
+        {"arm": "left_arm", "mode": "delta", "position": [0.01, 0.0, 0.0]},
+        dojo_spec,
+        state_version=0,
+    )
+    assert isinstance(d_delta.action, PoseAction)
+    assert d_delta.action.arms["left_arm"].pose is not None
+    assert d_delta.action.arms["left_arm"].pose.quaternion == pytest.approx(
+        (1.0, 0.0, 0.0, 0.0)
+    )
+    # Absolute mode after observation holds current quaternion
+    direct.format_observation(dojo_obs, dojo_spec)
+    d_abs_hold = direct.compile_call(
+        "move_pose",
+        {"arm": "left_arm", "position": [0.2, 0.2, 0.3]},
+        dojo_spec,
+        state_version=0,
+    )
+    assert isinstance(d_abs_hold.action, PoseAction)
+    assert d_abs_hold.action.arms["left_arm"].pose is not None
+    assert d_abs_hold.action.arms["left_arm"].pose.quaternion == pytest.approx(
+        left_pose.quaternion
+    )
+    with pytest.raises(ValueError):
+        direct.compile_call("move_pose", {"arm": "left_arm"}, dojo_spec)
+    with pytest.raises(ValueError):
+        direct.compile_call("move_trajectory", {"arm": "left_arm"}, dojo_spec)
+    with pytest.raises(ValueError):
+        direct.compile_call("set_gripper", {"arm": "left_arm"}, dojo_spec)
+
+    # 4. zap & stitched_multiview: malformed / missing args raise ValueError
+    zap = load_harness(HARNESSES_DIR / "zap" / "harness.yaml")
+    with pytest.raises(ValueError):
+        zap.compile_call("move_to", {"arms": []}, dojo_spec)
+    with pytest.raises(ValueError, match="missing required field"):
+        zap.compile_call("move_to", {"arms": {"left_arm": {"x": 0.1}}}, dojo_spec)
+    with pytest.raises(ValueError):
+        zap.compile_call("set_gripper", {"openings": None}, dojo_spec)
+
+    stitched = load_harness(HARNESSES_DIR / "stitched_multiview" / "harness.yaml")
+    with pytest.raises(ValueError, match="requires x, y, and z"):
+        stitched.compile_call("move_arm", {"arm": "left_arm", "x": 0.2}, dojo_spec)

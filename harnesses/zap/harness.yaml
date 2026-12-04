@@ -77,15 +77,26 @@ tools:
     mapping:
       target_kind: robot_action
       template: |
+        {% if args.get("arms") is not mapping or not args.arms %}
+          {{ fail("move_to requires a non-empty 'arms' object keyed by arm name") }}
+        {% endif %}
         kind: pose
         expected_state_version: {{ state_version | tojson }}
         arms:
         {% for arm_name, a in args.arms.items() %}
-          {{ arm_name }}:
+          {% if a is not mapping %}
+            {{ fail("Target for arm '" ~ arm_name ~ "' must be an object") }}
+          {% endif %}
+          {% for req_k in ["x", "y", "z", "slot_yaw_deg", "tilt_deg", "tilt_dir_deg"] %}
+            {% if a.get(req_k) is none %}
+              {{ fail("move_to arm '" ~ arm_name ~ "' is missing required field '" ~ req_k ~ "'") }}
+            {% endif %}
+          {% endfor %}
+          {{ arm_name | tojson }}:
             mode: absolute
             frame: world
             pose:
-              position: [{{ a.x }}, {{ a.y }}, {{ a.z }}]
+              position: {{ [a.x, a.y, a.z] | tojson }}
               quaternion: {{ [a.slot_yaw_deg, a.tilt_deg, a.tilt_dir_deg] | zap_deg_to_quat | tojson }}
         {% endfor %}
         guard:
@@ -106,13 +117,19 @@ tools:
     mapping:
       target_kind: robot_action
       template: |
+        {% if args.get("openings") is not mapping or not args.openings %}
+          {{ fail("set_gripper requires a non-empty 'openings' object keyed by arm name") }}
+        {% endif %}
         kind: pose
         expected_state_version: {{ state_version | tojson }}
         arms:
         {% for arm_name, opening in args.openings.items() %}
-          {{ arm_name }}:
+          {% if opening is none %}
+            {{ fail("set_gripper opening for arm '" ~ arm_name ~ "' must be a number in [0.0, 1.0]") }}
+          {% endif %}
+          {{ arm_name | tojson }}:
             pose: null
-            gripper: {{ opening }}
+            gripper: {{ opening | tojson }}
         {% endfor %}
         guard:
           max_control_steps: 6

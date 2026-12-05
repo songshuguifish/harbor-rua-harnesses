@@ -36,6 +36,7 @@ from harbor_rua.guards import (
 from harbor_rua.harness import (
     DeclarativeHarnessCompiler,
     FormattedObservation,
+    ImagePart,
     TextPart,
     load_harness,
     resolve_harness_dict,
@@ -494,7 +495,8 @@ def test_mixins_composition_and_export_inline_script(tmp_path: Path) -> None:
             bundled = bundle_local_hooks(flat, source_root=yaml_path.parent)
             assert has_harness_bundle(bundled)
             mat, base_dir = materialize_harness_bundle(
-                bundled, tmp_path / f"mat_{yaml_path.parent.name}"
+                bundled,
+                tmp_path / f"mat_{yaml_path.parent.name}_{yaml_path.stem}",
             )
             assert load_harness(mat, base_dir=base_dir).name == flat["name"]
 
@@ -523,6 +525,10 @@ def test_trajectory_act_robodojo_protocol_partial_hold_and_rejections() -> None:
     assert "RoboDojo" not in sys_prompt
     assert "### Motion Guidance" in sys_prompt
     assert sys_prompt == traj.__class__().render_system_prompt(dojo_spec)
+    # Exact parity with legacy RoboDojo dual-arm prompt.
+    assert "initial head, left wrist and right wrist images" in sys_prompt
+    assert "forward=+Y, backward=-Y, left=-X, right=+X, up=+Z, down=-Z." in sys_prompt
+    assert "At zero orientation the tool's outward axis points along +X." in sys_prompt
 
     # Verify modal top-down grasp gimbal-lock orientation matches scipy as_euler("xyz") / pi
     top_down_obs = dojo_obs.model_copy(
@@ -549,9 +555,16 @@ def test_trajectory_act_robodojo_protocol_partial_hold_and_rejections() -> None:
     )
     assert td_state["left"]["ee_pose"][3:] == [-0.5, 0.5, 0.0]
 
-    with pytest.raises(CompatibilityError):
-        check_compatibility(traj.requirements(), single_spec)
+    # Universal trajectory_act supports both single-arm and dual-arm; robodojo preset enforces 2 arms.
+    check_compatibility(traj.requirements(), single_spec)
     check_compatibility(traj.requirements(), dojo_spec)
+    traj_dojo_preset = load_harness(
+        HARNESSES_DIR / "trajectory_act" / "presets" / "robodojo.yaml"
+    )
+    with pytest.raises(CompatibilityError):
+        check_compatibility(traj_dojo_preset.requirements(), single_spec)
+    check_compatibility(traj_dojo_preset.requirements(), dojo_spec)
+    assert traj_dojo_preset.render_system_prompt(dojo_spec) == sys_prompt
 
     # Tool schemas: exact act + finished
     schemas = traj.tool_schemas(dojo_spec)
@@ -780,6 +793,264 @@ def test_trajectory_act_robodojo_protocol_partial_hold_and_rejections() -> None:
     assert isinstance(rr_dir.action, PoseAction)
     assert rr_dir.action.arms["left_arm"].frame == "world"
     assert validate_robot_action(rr_dir.action, robot_root_spec) is None
+
+
+def _make_libero_single_arm_spec_and_obs() -> tuple[EmbodimentSpec, RobotObservation]:
+    """Synthetic single-arm LIBERO embodiment matching LiberoAdapter."""
+    spec = EmbodimentSpec(
+        integration="libero",
+        embodiment_id="libero_panda_7dof_osc",
+        world_frame="world",
+        control_frequency_hz=20.0,
+        max_episode_steps=220,
+        is_simulated=True,
+        devices=[
+            DeviceSpec(
+                name="arm",
+                kind="arm",
+                control_frame="world",
+                grasp_site="gripper0_grip_site",
+                workspace_min_m=(-0.55, -0.55, 0.0),
+                workspace_max_m=(0.65, 0.55, 1.40),
+            )
+        ],
+        cameras=[
+            CameraSpec(name="agentview", role="overhead", width=512, height=512),
+            CameraSpec(name="robot0_eye_in_hand", role="wrist", width=512, height=512),
+        ],
+        capabilities=ControlCapabilities(
+            supported_actions=["pose", "trajectory", "device", "control"],
+            supported_clock_modes=["paused", "realtime"],
+            pose_solver="osc",
+            rotation_dof="full",
+            gripper_mode="continuous",
+        ),
+        metadata={
+            "gripper_max_width_m": 0.08,
+            "environment_prompt": (
+                "- agentview: fixed overhead camera; the robot's base is at the top of its image, "
+                "+x points toward the bottom of the image and +y toward its right.\n"
+                "- robot0_eye_in_hand: camera mounted on the gripper; with the gripper pointing straight down "
+                "at yaw 0, +x points toward the top of its image and +y toward its left.\n"
+                "- the episode ends automatically as soon as the task goal is satisfied."
+            ),
+        },
+    )
+    down_q = rpy_to_quat(math.pi, 0.0, 0.0)
+    obs = RobotObservation(
+        observation_id="obs_libero_0",
+        state_version=0,
+        native_steps=0,
+        remaining_steps=220,
+        ended=False,
+        instruction="pick up the black bowl between the plate and the ramekin and place it on the plate",
+        observation_profile="rgb_calibrated",
+        devices={
+            "arm": ArmFeedback(
+                grasp_site_pose=PoseSE3(
+                    position=(-0.15, 0.02, 1.12), quaternion=down_q
+                ),
+                gripper_measured=0.95,
+                gripper_command=1.0,
+                # Include synthetic flange_pose to verify LIBERO never applies RoboDojo's +X X5 shift.
+                metadata={
+                    "flange_pose": [-0.15, 0.02, 1.22, *down_q],
+                    "gripper_gap_m": 0.076,
+                },
+            )
+        },
+        cameras={
+            # Deliberately reversed dict order to ensure overhead still precedes wrist.
+            "robot0_eye_in_hand": CameraObservation(
+                name="robot0_eye_in_hand",
+                image_path="/tmp/libero_wrist.png",
+                width=512,
+                height=512,
+                captured_at_s=0.0,
+            ),
+            "agentview": CameraObservation(
+                name="agentview",
+                image_path="/tmp/libero_agentview.png",
+                width=512,
+                height=512,
+                captured_at_s=0.0,
+            ),
+        },
+    )
+    return spec, obs
+
+
+def test_trajectory_act_libero_single_arm_and_presets() -> None:
+    libero_spec, libero_obs = _make_libero_single_arm_spec_and_obs()
+    dojo_spec, _ = _make_robodojo_dual_arm_spec_and_obs()
+
+    universal = load_harness(HARNESSES_DIR / "trajectory_act" / "harness.yaml")
+    libero_preset = load_harness(
+        HARNESSES_DIR / "trajectory_act" / "presets" / "libero.yaml"
+    )
+    assert libero_preset.name == "trajectory_act_libero"
+
+    # Compatibility: preset enforces single-arm only
+    check_compatibility(universal.requirements(), libero_spec)
+    check_compatibility(libero_preset.requirements(), libero_spec)
+    with pytest.raises(CompatibilityError):
+        check_compatibility(libero_preset.requirements(), dojo_spec)
+
+    for compiler in (universal, libero_preset):
+        sys_prompt = compiler.render_system_prompt(libero_spec)
+        assert "forward=+X" in sys_prompt
+        assert "+y toward its right" in sys_prompt
+        assert "+y toward its left" in sys_prompt
+        assert 'State reports the arm under "arm"' in sys_prompt
+        assert "avoid calling finished() prematurely" in sys_prompt
+        assert "modest calibration move" in sys_prompt
+        assert "forward=+Y" not in sys_prompt
+        assert "left and right arms separately" not in sys_prompt
+        assert "outward axis points along +X" not in sys_prompt
+
+        # Isomorphic single-arm tool schema: act(arm={position?, orientation?, gripper?}) + finished()
+        schemas = compiler.tool_schemas(libero_spec)
+        assert [s["function"]["name"] for s in schemas] == ["act", "finished"]
+        act_props = schemas[0]["function"]["parameters"]["properties"]
+        assert set(act_props.keys()) == {"arm"}
+        assert set(act_props["arm"]["properties"].keys()) == {
+            "position",
+            "orientation",
+            "gripper",
+        }
+
+        # Turn 0 observation: Goal + ordered overhead/wrist images + isomorphic State JSON
+        fmt0 = compiler.format_observation(libero_obs, libero_spec, turn_index=0)
+        assert isinstance(fmt0, FormattedObservation)
+        text_parts0 = [p.text for p in fmt0.parts if isinstance(p, TextPart)]
+        img_parts0 = [p for p in fmt0.parts if isinstance(p, ImagePart)]
+        assert text_parts0[0].startswith("### Goal\npick up the black bowl")
+        assert text_parts0[1:3] == [
+            "Overhead camera (agentview): ",
+            "Wrist camera (robot0_eye_in_hand): ",
+        ]
+        assert [p.camera_name for p in img_parts0] == [
+            "agentview",
+            "robot0_eye_in_hand",
+        ]
+        state0 = json.loads(text_parts0[-1].removeprefix("\nState: "))
+        assert set(state0.keys()) == {"arm"}
+        # Exact grasp_site_pose (no RoboDojo +X flange shift applied)
+        assert state0["arm"]["ee_pose"][:3] == [-0.15, 0.02, 1.12]
+        assert state0["arm"]["gripper"] == pytest.approx(0.95)
+
+        # Turn 1 omits Goal
+        fmt1 = compiler.format_observation(libero_obs, libero_spec, turn_index=1)
+        assert isinstance(fmt1, FormattedObservation)
+        assert isinstance(fmt1.parts[0], TextPart)
+        assert fmt1.parts[0].text == "Overhead camera (agentview): "
+
+        # Partial pose hold: position-only keeps current orientation and exact target position
+        invs = compiler.parse_response(
+            "",
+            [
+                {
+                    "id": "call-libero-1",
+                    "type": "function",
+                    "function": {
+                        "name": "act",
+                        "arguments": json.dumps(
+                            {"arm": {"position": [0.05, -0.10, 0.95]}}
+                        ),
+                    },
+                }
+            ],
+            libero_spec,
+            state_version=0,
+        )
+        assert len(invs) == 1
+        act = invs[0].directive.action
+        assert isinstance(act, PoseAction)
+        assert validate_robot_action(act, libero_spec) is None
+        assert set(act.arms.keys()) == {"arm"}
+        assert act.arms["arm"].pose is not None
+        assert act.arms["arm"].pose.position == pytest.approx((0.05, -0.10, 0.95))
+        assert act.arms["arm"].pose.quaternion == pytest.approx(
+            libero_obs.devices["arm"].grasp_site_pose.quaternion
+        )
+        assert act.arms["arm"].gripper is None
+        assert act.guard.max_control_steps == 100
+
+        # Gripper-only call emits pose=None
+        grip_invs = compiler.parse_response(
+            "",
+            [
+                {
+                    "id": "call-libero-2",
+                    "type": "function",
+                    "function": {
+                        "name": "act",
+                        "arguments": json.dumps({"arm": {"gripper": 0.0}}),
+                    },
+                }
+            ],
+            libero_spec,
+            state_version=1,
+        )
+        grip_act = grip_invs[0].directive.action
+        assert isinstance(grip_act, PoseAction)
+        assert grip_act.arms["arm"].pose is None
+        assert grip_act.arms["arm"].gripper == pytest.approx(0.0)
+        assert validate_robot_action(grip_act, libero_spec) is None
+
+        # Dual-arm keys are rejected on LIBERO
+        with pytest.raises(ValueError, match="act requires arm target"):
+            compiler.parse_response(
+                "",
+                [
+                    {
+                        "id": "call-bad-arm",
+                        "type": "function",
+                        "function": {
+                            "name": "act",
+                            "arguments": json.dumps({"left": {"gripper": 0.0}}),
+                        },
+                    }
+                ],
+                libero_spec,
+                state_version=1,
+            )
+
+        # Single-arm rejection phrasing
+        rej_receipt = ExecutionReceipt(
+            request_id=act.request_id,
+            accepted=False,
+            status="rejected",
+            stop_reason="workspace_bounds_exceeded",
+        )
+        assert (
+            compiler.format_tool_result(invs[0], [rej_receipt])
+            == "Action rejected; arm did not move. Error: workspace_bounds_exceeded"
+        )
+
+        # finished() still works
+        fin_invs = compiler.parse_response(
+            "",
+            [
+                {
+                    "id": "call-libero-fin",
+                    "type": "function",
+                    "function": {"name": "finished", "arguments": "{}"},
+                }
+            ],
+            libero_spec,
+            state_version=1,
+        )
+        assert isinstance(fin_invs[0].directive.action, ControlAction)
+        assert fin_invs[0].directive.action.op == "finish"
+
+    # Preset works even when environment_prompt is absent (e.g. older container or preview)
+    bare_libero_spec = libero_spec.model_copy(
+        update={"metadata": {"gripper_max_width_m": 0.08}}
+    )
+    bare_prompt = libero_preset.render_system_prompt(bare_libero_spec)
+    assert "+x points toward the bottom of the image" in bare_prompt
+    assert "+y toward its left" in bare_prompt
 
 
 def test_yaml_harnesses_handle_partial_pose_hold_and_malformed_args() -> None:

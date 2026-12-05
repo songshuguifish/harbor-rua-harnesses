@@ -1,0 +1,20 @@
+extends: ../harness.yaml
+name: trajectory_act_libero
+version: "0.2.0"
+description: >
+  LIBERO single-arm Trajectory-Act preset: extends the universal Trajectory-Act
+  harness with min_arms=1/max_arms=1, isomorphic arm targets, LIBERO fixed-world-frame
+  direction & camera notes, and PEAR-aligned default step budget (100 steps).
+
+requirements:
+  min_arms: 1
+  max_arms: 1
+
+sampling:
+  format_error_template: "Action rejected; arm did not move. Error: {error}"
+
+metadata:
+  embodiment_preset: libero
+  camera_labels:
+    agentview: "Overhead camera (agentview)"
+    robot0_eye_in_hand: "Wrist camera (robot0_eye_in_hand)"

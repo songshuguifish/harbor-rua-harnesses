@@ -1,13 +1,19 @@
-"""RoboDojo dual-arm Trajectory-Act HarnessCompiler plugin for harbor-rua.
+"""Embodiment-agnostic Trajectory-Act HarnessCompiler plugin for harbor-rua.
 
-Implements the full-history dual-arm RoboDojo ``trajectory_act`` protocol:
-- Exact RoboDojo fixed-world-frame system prompt and ``act`` / ``finished`` tool schemas.
-- Turn-0 ``### Goal`` header, ordered 3-camera observations (JPEG when Pillow is
-  available, PNG fallback otherwise), and compact 3-decimal ``State`` JSON with
-  extrinsic XYZ angles divided by pi.
+Supports both dual-arm (e.g. RoboDojo ``left``/``right``) and single-arm
+(e.g. LIBERO ``arm``) embodiments with one isomorphic ``act`` / ``finished``
+protocol:
+- Full-history multimodal observations (JPEG when Pillow is available, PNG
+  fallback otherwise), Turn-0 ``### Goal`` header, and compact 3-decimal
+  ``State`` JSON with extrinsic XYZ angles divided by pi.
+- Isomorphic ``act`` targets keyed by arm alias (``{"left": ..., "right": ...}``
+  for 2-arm embodiments; ``{"arm": ...}`` for single-arm LIBERO/MockArm).
 - Partial pose hold: omitted ``position`` or ``orientation`` holds the arm's
   action-start TCP value from the latest observation; omitted ``gripper`` emits
   ``None`` to retain the previous gripper command.
+- Preserves exact RoboDojo dual-arm prompt, camera labels, and X5 URDF TCP
+  offset compensation (0.1501 m) while dynamically adapting cameras, prompts,
+  and direct grasp-site coordinates for LIBERO and other embodiments.
 - Native ``robot-1`` validation error recovery: malformed JSON, invalid targets,
   multi-tool calls, or unknown tool names raise ``ValueError`` so ``robot-1``
   feeds back the rejection reason and retries within ``max_consecutive_format_errors``.
@@ -49,6 +55,73 @@ from harbor_rua.harness.protocol import (
 )
 from harbor_rua.harness.spec import HarnessConfig, ModelSamplingConfig
 
+_ROBODOJO_DIRECTION_SECTION = """In the robot's fixed world frame: forward=+Y, backward=-Y, left=-X, right=+X, up=+Z, down=-Z.
+The frame does not rotate with the cameras. Clockwise is viewed from above (+Z).
+At zero orientation the tool's outward axis points along +X.
+Image directions refer to the specified image view, not the fixed-frame directions."""
+
+_LIBERO_ENVIRONMENT_NOTES = (
+    "- agentview: fixed overhead camera; the robot's base is at the top of its image, "
+    "+x points toward the bottom of the image and +y toward its right.\n"
+    "- robot0_eye_in_hand: camera mounted on the gripper; with the gripper pointing straight down "
+    "at yaw 0, +x points toward the top of its image and +y toward its left.\n"
+    "- the episode ends automatically as soon as the task goal is satisfied."
+)
+
+_LIBERO_DIRECTION_HEADER = (
+    "In the robot's fixed world frame: forward=+X (away from the robot base), "
+    "backward=-X, left=+Y, right=-Y, up=+Z, down=-Z.\n"
+    "The frame does not rotate with the cameras. Clockwise is viewed from above (+Z).\n"
+    "Image directions refer to the specified image view, not the fixed-frame directions."
+)
+
+_GENERIC_DIRECTION_HEADER = (
+    "The fixed world frame does not rotate with the cameras. Clockwise is viewed from above (+Z).\n"
+    "Image directions refer to the specified image view, not the fixed-frame directions."
+)
+
+_DEFAULT_MOTION_GUIDANCE = """- For long-range moves, lift to safe clearance before translating horizontally, then descend vertically to avoid sweeping nearby objects.
+- To grasp an object, move to the grasp pose first and close the gripper in a separate act call; opening the gripper may be combined with arm motion.
+- When rotating a held object by a large angle, use smaller incremental rotations to avoid slipping."""
+
+_LIBERO_MOTION_GUIDANCE = (
+    _DEFAULT_MOTION_GUIDANCE
+    + "\n- Do not guess distant absolute coordinates from a single view; start with a modest calibration move (~0.10-0.15 m) toward the target to establish image-to-world scale before committing to larger moves."
+)
+
+UNIVERSAL_SYSTEM_PROMPT_TEMPLATE = """### Role
+Use the user's goal and the observed trajectory to choose the next action. Keep following the same goal.
+
+### Output
+Return exactly one act or finished tool call, with no additional text.
+
+### Context
+The first user message contains the goal and initial {camera_summary} images and measured state.
+Each tool response contains these images and measured state after the preceding action.
+Rejected actions include an error explaining why {rejection_subject}; use it to correct the next action.
+Earlier assistant messages record past actions.
+Use the observations to check effects; an earlier action does not prove success.
+Goal references to the initial view remain anchored to the initial images.
+
+### Completion
+{completion_section}
+
+### Pose Convention
+Positions are absolute [x,y,z] in meters. Orientations are absolute fixed-axis XYZ angles divided by pi.
+Both use the robot's fixed world frame and three decimal places. {state_arm_description} Positions refer to the center between the gripping faces.
+Gripper commands and measurements are numeric values in [0,1]: 0 fully closed, 1 fully open,
+intermediate values specify intermediate opening targets.
+Write gripper commands with two decimal places; measured gripper observations use three decimal places.
+Only specify targets that should change. Omitted gripper retains its previous command; a measured
+gripper value is an observation, not a command and not evidence by itself of a successful grasp.
+
+### Direction Convention
+{direction_section}
+
+### Motion Guidance
+{motion_guidance}"""
+
+# Exact legacy RoboDojo dual-arm system prompt (preserved for reference & parity).
 SYSTEM_PROMPT = """### Role
 Use the user's goal and the observed trajectory to choose the next action. Keep following the same goal.
 
@@ -87,16 +160,32 @@ Image directions refer to the specified image view, not the fixed-frame directio
 - To grasp an object, move to the grasp pose first and close the gripper in a separate act call; opening the gripper may be combined with arm motion.
 - When rotating a held object by a large angle, use smaller incremental rotations to avoid slipping."""
 
-_ARMS: tuple[str, str] = ("left", "right")
-_CAMERAS: tuple[tuple[tuple[str, ...], str], ...] = (
+_DUAL_ARMS: tuple[str, str] = ("left", "right")
+_ROBODOJO_CAMERAS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("head", "cam_head"), "Head camera"),
     (("left_wrist", "cam_left_wrist"), "Left wrist camera"),
     (("right_wrist", "cam_right_wrist"), "Right wrist camera"),
 )
+_ROBODOJO_CAMERA_LABEL_BY_NAME: dict[str, str] = {
+    alias: label for aliases, label in _ROBODOJO_CAMERAS for alias in aliases
+}
+_CAMERA_ROLE_PRIORITY: dict[str, int] = {
+    "overhead": 0,
+    "ego": 0,
+    "front": 1,
+    "side": 2,
+    "external": 2,
+    "wrist": 3,
+    "eye_in_hand": 3,
+}
 _JPEG_QUALITY = 95
 # Exact URDF gripping-face center offset along flange +X matching XPolicyLab/agent-rollout.
 GRASP_POINT_OFFSET_M = 0.1501
 _DEFAULT_ROBODOJO_ADAPTER_TOOL_OFFSET_M = 0.155
+
+
+def _uses_robodojo_x5_tcp_offset(spec: EmbodimentSpec) -> bool:
+    return spec.integration == "robodojo"
 
 
 def _adapter_tool_offset_m(spec: EmbodimentSpec) -> float:
@@ -123,19 +212,24 @@ def _measured_tcp_pose(
     fb: Any,
     spec: EmbodimentSpec,
 ) -> tuple[Vec3, QuatWXYZ]:
-    """Return grasp-center TCP at ``GRASP_POINT_OFFSET_M`` (0.1501 m from flange)."""
-    flange = fb.metadata.get("flange_pose") if isinstance(fb.metadata, dict) else None
-    if isinstance(flange, (list, tuple)) and len(flange) == 7:
-        f_pos: Vec3 = (float(flange[0]), float(flange[1]), float(flange[2]))
-        f_quat: QuatWXYZ = normalize_quaternion(
-            (float(flange[3]), float(flange[4]), float(flange[5]), float(flange[6]))
+    """Return grasp-center TCP (applying X5 flange +X offset only for RoboDojo)."""
+    if _uses_robodojo_x5_tcp_offset(spec):
+        flange = (
+            fb.metadata.get("flange_pose") if isinstance(fb.metadata, dict) else None
         )
-        return _shift_along_tool_x(f_pos, f_quat, GRASP_POINT_OFFSET_M), f_quat
+        if isinstance(flange, (list, tuple)) and len(flange) == 7:
+            f_pos: Vec3 = (float(flange[0]), float(flange[1]), float(flange[2]))
+            f_quat: QuatWXYZ = normalize_quaternion(
+                (float(flange[3]), float(flange[4]), float(flange[5]), float(flange[6]))
+            )
+            return _shift_along_tool_x(f_pos, f_quat, GRASP_POINT_OFFSET_M), f_quat
 
-    pos: Vec3 = fb.grasp_site_pose.position
-    quat: QuatWXYZ = fb.grasp_site_pose.quaternion
-    delta_m = GRASP_POINT_OFFSET_M - _adapter_tool_offset_m(spec)
-    return _shift_along_tool_x(pos, quat, delta_m), quat
+        pos: Vec3 = fb.grasp_site_pose.position
+        quat: QuatWXYZ = fb.grasp_site_pose.quaternion
+        delta_m = GRASP_POINT_OFFSET_M - _adapter_tool_offset_m(spec)
+        return _shift_along_tool_x(pos, quat, delta_m), quat
+
+    return fb.grasp_site_pose.position, fb.grasp_site_pose.quaternion
 
 
 def quat_to_extrinsic_xyz_over_pi(q: QuatWXYZ) -> tuple[float, float, float]:
@@ -188,8 +282,59 @@ def _encode_jpeg_if_available(raw_bytes: bytes) -> tuple[bytes, str] | None:
         return buf.getvalue(), "image/jpeg"
 
 
-def build_tool_schemas() -> list[dict[str, Any]]:
-    """Return the exact OpenAI function schemas for ``act`` and ``finished``."""
+def _act_target_error(allowed_arms: Sequence[str]) -> str:
+    if tuple(allowed_arms) == _DUAL_ARMS:
+        return "act requires left and/or right arm targets"
+    if len(allowed_arms) == 1:
+        return f"act requires {allowed_arms[0]} target"
+    joined = ", ".join(allowed_arms)
+    return f"act requires targets for one or more of: {joined}"
+
+
+def _format_camera_label(
+    cam_name: str,
+    role: str | None,
+    custom_labels: dict[str, str],
+) -> str:
+    if cam_name in custom_labels:
+        return custom_labels[cam_name]
+    if cam_name in _ROBODOJO_CAMERA_LABEL_BY_NAME:
+        return _ROBODOJO_CAMERA_LABEL_BY_NAME[cam_name]
+    if role:
+        clean_role = role.strip().lower()
+        if cam_name.lower() == clean_role:
+            return f"{clean_role.capitalize()} camera"
+        if clean_role in ("overhead", "wrist", "front", "side", "ego"):
+            return f"{clean_role.capitalize()} camera ({cam_name})"
+    return f"{cam_name} camera"
+
+
+def _summarize_camera_labels(labels: Sequence[str]) -> str:
+    if not labels:
+        return "camera"
+    cleaned: list[str] = []
+    for label in labels:
+        short = label.replace(" camera", "").replace(" Camera", "").strip()
+        if short:
+            short = short[0].lower() + short[1:]
+        cleaned.append(short or label)
+    if len(cleaned) == 1:
+        return cleaned[0]
+    return f"{', '.join(cleaned[:-1])} and {cleaned[-1]}"
+
+
+def _replace_known_placeholders(template: str, values: dict[str, str]) -> str:
+    rendered = template
+    for key, val in values.items():
+        rendered = rendered.replace("{" + key + "}", val)
+    return rendered
+
+
+def build_tool_schemas(
+    arm_aliases: Sequence[str] = _DUAL_ARMS,
+) -> list[dict[str, Any]]:
+    """Return the OpenAI function schemas for ``act`` and ``finished``."""
+    aliases = tuple(arm_aliases) if arm_aliases else _DUAL_ARMS
     vector = {
         "type": "array",
         "items": {"type": "number"},
@@ -220,19 +365,27 @@ def build_tool_schemas() -> list[dict[str, Any]]:
             },
         },
     }
+    if len(aliases) == 1:
+        act_description = (
+            "Set absolute end-effector and/or normalized gripper targets for the arm. "
+            "Omitted pose components hold their action-start values; omitted gripper retains "
+            "its previous command."
+        )
+    else:
+        act_description = (
+            "Set absolute end-effector and/or normalized gripper targets for the selected arms. "
+            "Omitted pose components hold their action-start values; omitted gripper retains "
+            "its previous command. Specified targets start together."
+        )
     return [
         {
             "type": "function",
             "function": {
                 "name": "act",
-                "description": (
-                    "Set absolute end-effector and/or normalized gripper targets for the selected arms. "
-                    "Omitted pose components hold their action-start values; omitted gripper retains "
-                    "its previous command. Specified targets start together."
-                ),
+                "description": act_description,
                 "parameters": {
                     "type": "object",
-                    "properties": {"left": arm, "right": arm},
+                    "properties": {alias: arm for alias in aliases},
                     "additionalProperties": False,
                     "minProperties": 1,
                 },
@@ -254,37 +407,56 @@ def build_tool_schemas() -> list[dict[str, Any]]:
 
 
 class TrajectoryActHarness:
-    """Strict RoboDojo ``trajectory_act`` HarnessCompiler plugin."""
+    """Embodiment-agnostic ``trajectory_act`` HarnessCompiler plugin."""
 
     def __init__(self, config: HarnessConfig | None = None) -> None:
         self._config = config
         self.name: str = config.name if config is not None else "trajectory_act"
-        self.version: str = config.version if config is not None else "0.1.0"
+        self.version: str = config.version if config is not None else "0.2.0"
         self.response_mode: Literal["tool_calls", "json_block", "text"] = "tool_calls"
-        self.max_image_turns: int | None = None
+        self.max_image_turns: int | None = (
+            config.context.max_image_turns if config is not None else None
+        )
         self.sampling: ModelSamplingConfig = (
             config.sampling
             if config is not None
             else ModelSamplingConfig(
                 parallel_tool_calls=False,
                 max_consecutive_format_errors=20,
-                format_error_template="Action rejected; neither arm moved. Error: {error}",
+                format_error_template="Action rejected; no arm moved. Error: {error}",
             )
         )
         self._system_prompt: str = (
             config.system_prompt
             if config is not None and config.system_prompt.strip()
-            else SYSTEM_PROMPT
+            else UNIVERSAL_SYSTEM_PROMPT_TEMPLATE
         )
         self._requirements: HarnessRequirements = (
             config.requirements.to_requirements()
             if config is not None
             else HarnessRequirements(
                 required_actions=frozenset({"pose", "control"}),
-                min_arms=2,
+                min_arms=1,
             )
         )
+        self._metadata: dict[str, Any] = (
+            dict(config.metadata)
+            if config is not None and isinstance(config.metadata, dict)
+            else {}
+        )
+        raw_labels = self._metadata.get("camera_labels")
+        self._camera_labels: dict[str, str] = (
+            {str(k): str(v) for k, v in raw_labels.items()}
+            if isinstance(raw_labels, dict)
+            else {}
+        )
+        self._camera_order: list[str] | None = (
+            list(config.observation.camera_order)
+            if config is not None and config.observation.camera_order
+            else None
+        )
         self._last_obs: RobotObservation | None = None
+        self._last_arm_count: int | None = None
 
     @property
     def config(self) -> HarnessConfig | None:
@@ -297,33 +469,198 @@ class TrajectoryActHarness:
     def requirements(self) -> HarnessRequirements:
         return self._requirements
 
+    @staticmethod
+    def _resolve_arm_map(arm_names: Sequence[str]) -> dict[str, str]:
+        names = [str(n) for n in arm_names if str(n).strip()]
+        if not names:
+            raise ValueError("trajectory_act requires at least 1 arm, got []")
+        if len(names) == 1:
+            return {names[0]: names[0]}
+        if len(names) == 2:
+            left_dev = (
+                "left_arm"
+                if "left_arm" in names
+                else ("left" if "left" in names else names[0])
+            )
+            right_dev = (
+                "right_arm"
+                if "right_arm" in names
+                else ("right" if "right" in names else names[1])
+            )
+            if left_dev == right_dev:
+                right_dev = next(n for n in names if n != left_dev)
+            return {"left": left_dev, "right": right_dev}
+        return {name: name for name in names}
+
+    def _resolve_camera_entries(
+        self,
+        available_names: Sequence[str],
+        spec: EmbodimentSpec,
+    ) -> list[tuple[str, str]]:
+        available = list(dict.fromkeys(available_names))
+        available_set = set(available)
+        role_by_name = {c.name: c.role for c in spec.cameras}
+        ordered: list[str] = []
+
+        if self._camera_order:
+            for name in self._camera_order:
+                if name in available_set and name not in ordered:
+                    ordered.append(name)
+
+        if not ordered:
+            # Prefer canonical RoboDojo ordering when any RoboDojo camera names match.
+            robodojo_matches: list[str] = []
+            for candidates, _ in _ROBODOJO_CAMERAS:
+                match = next((c for c in candidates if c in available_set), None)
+                if match is not None and match not in robodojo_matches:
+                    robodojo_matches.append(match)
+            if robodojo_matches:
+                ordered.extend(robodojo_matches)
+            else:
+                spec_cams = [c for c in spec.cameras if c.name in available_set]
+                spec_cams.sort(
+                    key=lambda c: _CAMERA_ROLE_PRIORITY.get(
+                        (c.role or "").strip().lower(), 2
+                    )
+                )
+                ordered.extend(c.name for c in spec_cams)
+
+        for name in available:
+            if name not in ordered:
+                ordered.append(name)
+
+        return [
+            (
+                cam_name,
+                _format_camera_label(
+                    cam_name,
+                    role_by_name.get(cam_name),
+                    self._camera_labels,
+                ),
+            )
+            for cam_name in ordered
+        ]
+
+    @staticmethod
+    def _is_robodojo_dual_arm(spec: EmbodimentSpec, arm_map: dict[str, str]) -> bool:
+        return spec.integration == "robodojo" and tuple(arm_map) == _DUAL_ARMS
+
+    def _rejection_subject(self, arm_count: int | None) -> str:
+        if arm_count == 2:
+            return "neither arm moved"
+        if arm_count == 1:
+            return "the arm did not move"
+        return "no arm moved"
+
+    def _rejection_prefix(self, arm_count: int | None) -> str:
+        if arm_count == 2:
+            return "Action rejected; neither arm moved."
+        if arm_count == 1:
+            return "Action rejected; arm did not move."
+        return "Action rejected; no arm moved."
+
     def render_system_prompt(
         self, spec: EmbodimentSpec, *, instruction: str = ""
     ) -> str:
-        del spec, instruction
-        return self._system_prompt
+        del instruction
+        arm_map = self._resolve_arm_map(spec.arm_names())
+        self._last_arm_count = len(arm_map)
+        aliases = tuple(arm_map)
+        preset = str(self._metadata.get("embodiment_preset") or "").strip().lower()
+        is_robodojo = preset == "robodojo" or self._is_robodojo_dual_arm(spec, arm_map)
+        is_libero = preset == "libero" or spec.integration == "libero"
+
+        cam_entries = self._resolve_camera_entries(
+            [c.name for c in spec.cameras],
+            spec,
+        )
+        camera_summary = _summarize_camera_labels([label for _, label in cam_entries])
+
+        env_prompt_raw = spec.metadata.get("environment_prompt")
+        env_prompt = (
+            env_prompt_raw.strip()
+            if isinstance(env_prompt_raw, str) and env_prompt_raw.strip()
+            else ""
+        )
+
+        if is_robodojo:
+            direction_section = _ROBODOJO_DIRECTION_SECTION
+            completion_section = (
+                "Call finished() with no arguments when the observations support "
+                "achievement of the goal."
+            )
+        elif is_libero:
+            notes = env_prompt or _LIBERO_ENVIRONMENT_NOTES
+            direction_section = f"{_LIBERO_DIRECTION_HEADER}\n{notes}"
+            completion_section = (
+                "Call finished() with no arguments when the observations support "
+                "achievement of the goal.\n"
+                "The episode ends automatically as soon as the task goal is satisfied; "
+                "avoid calling finished() prematurely while observations keep coming."
+            )
+        else:
+            direction_section = (
+                f"{_GENERIC_DIRECTION_HEADER}\n{env_prompt}"
+                if env_prompt
+                else _GENERIC_DIRECTION_HEADER
+            )
+            auto_end = (
+                "ends automatically" in env_prompt.lower()
+                or "ends by itself" in env_prompt.lower()
+            )
+            if auto_end:
+                completion_section = (
+                    "Call finished() with no arguments when the observations support "
+                    "achievement of the goal.\n"
+                    "The episode ends automatically as soon as the task goal is satisfied; "
+                    "avoid calling finished() prematurely while observations keep coming."
+                )
+            else:
+                completion_section = (
+                    "Call finished() with no arguments when the observations support "
+                    "achievement of the goal."
+                )
+
+        if aliases == _DUAL_ARMS:
+            state_arm_description = (
+                "State reports left and right arms separately;\n"
+                "each ee_pose is [x,y,z,roll/pi,pitch/pi,yaw/pi]."
+            )
+        elif len(aliases) == 1:
+            state_arm_description = (
+                f'State reports the arm under "{aliases[0]}";\n'
+                "ee_pose is [x,y,z,roll/pi,pitch/pi,yaw/pi]."
+            )
+        else:
+            listed = ", ".join(f'"{a}"' for a in aliases)
+            state_arm_description = (
+                f"State reports each arm separately ({listed});\n"
+                "each ee_pose is [x,y,z,roll/pi,pitch/pi,yaw/pi]."
+            )
+
+        motion_guidance = (
+            _LIBERO_MOTION_GUIDANCE
+            if is_libero and not is_robodojo
+            else _DEFAULT_MOTION_GUIDANCE
+        )
+
+        return _replace_known_placeholders(
+            self._system_prompt,
+            {
+                "camera_summary": camera_summary,
+                "rejection_subject": self._rejection_subject(len(aliases)),
+                "completion_section": completion_section,
+                "state_arm_description": state_arm_description,
+                "direction_section": direction_section,
+                "motion_guidance": motion_guidance,
+                "environment_prompt": env_prompt,
+            },
+        )
 
     def tool_schemas(self, spec: EmbodimentSpec) -> list[dict[str, Any]]:
-        del spec
-        return build_tool_schemas()
-
-    @staticmethod
-    def _resolve_arm_map(arm_names: Sequence[str]) -> dict[str, str]:
-        if len(arm_names) < 2:
-            raise ValueError(
-                f"trajectory_act requires at least 2 arms, got {list(arm_names)!r}"
-            )
-        left_dev = (
-            "left_arm"
-            if "left_arm" in arm_names
-            else ("left" if "left" in arm_names else arm_names[0])
-        )
-        right_dev = (
-            "right_arm"
-            if "right_arm" in arm_names
-            else ("right" if "right" in arm_names else arm_names[1])
-        )
-        return {"left": left_dev, "right": right_dev}
+        arm_map = self._resolve_arm_map(spec.arm_names())
+        self._last_arm_count = len(arm_map)
+        return build_tool_schemas(tuple(arm_map))
 
     def format_observation(
         self,
@@ -353,10 +690,8 @@ class TrajectoryActHarness:
             parts.append(TextPart(text=f"### Goal\n{goal}\n\n"))
 
         raw_images = camera_images or {}
-        for candidates, label in _CAMERAS:
-            cam_name = next((c for c in candidates if c in obs.cameras), None)
-            if cam_name is None:
-                continue
+        cam_entries = self._resolve_camera_entries(list(obs.cameras.keys()), spec)
+        for cam_name, label in cam_entries:
             parts.append(TextPart(text=f"{label}: "))
             cam_bytes = raw_images.get(cam_name)
             encoded = (
@@ -381,9 +716,10 @@ class TrajectoryActHarness:
 
         arm_names = spec.arm_names() or list(obs.devices.keys())
         arm_map = self._resolve_arm_map(arm_names)
+        self._last_arm_count = len(arm_map)
         state_entries: list[str] = []
-        for arm in _ARMS:
-            fb = obs.devices[arm_map[arm]]
+        for alias, dev_name in arm_map.items():
+            fb = obs.devices[dev_name]
             pos, quat = _measured_tcp_pose(fb, spec)
             angles = quat_to_extrinsic_xyz_over_pi(quat)
             values = ",".join(
@@ -394,7 +730,7 @@ class TrajectoryActHarness:
                 float(fb.gripper_measured) if fb.gripper_measured is not None else 0.0
             )
             state_entries.append(
-                f'"{arm}":{{"ee_pose":[{values}],"gripper":{grip:.3f}}}'
+                f'"{alias}":{{"ee_pose":[{values}],"gripper":{grip:.3f}}}'
             )
 
         parts.append(TextPart(text="\nState: {" + ",".join(state_entries) + "}"))
@@ -407,7 +743,8 @@ class TrajectoryActHarness:
         for receipt in receipts:
             if not receipt.accepted:
                 detail = receipt.stop_reason or "action rejected"
-                return f"Action rejected; neither arm moved. Error: {detail}"
+                prefix = self._rejection_prefix(self._last_arm_count)
+                return f"{prefix} Error: {detail}"
         # Empty string lets Responses API fold the next observation directly into
         # function_call_output["output"] with no extra prose.
         return ""
@@ -427,13 +764,19 @@ class TrajectoryActHarness:
         return float(value)
 
     @classmethod
-    def _parse_targets(cls, arguments: Any) -> dict[str, dict[str, Any]]:
+    def _parse_targets(
+        cls,
+        arguments: Any,
+        *,
+        allowed_arms: Sequence[str] = _DUAL_ARMS,
+    ) -> dict[str, dict[str, Any]]:
+        allowed_set = set(allowed_arms)
         if (
             not isinstance(arguments, dict)
             or not arguments
-            or set(arguments) - set(_ARMS)
+            or set(arguments) - allowed_set
         ):
-            raise ValueError("act requires left and/or right arm targets")
+            raise ValueError(_act_target_error(allowed_arms))
         parsed: dict[str, dict[str, Any]] = {}
         for arm, target in arguments.items():
             if (
@@ -483,10 +826,11 @@ class TrajectoryActHarness:
             raise ValueError("Tool arguments are not valid JSON") from exc
 
         if not isinstance(arguments, dict):
+            arm_map = self._resolve_arm_map(spec.arm_names())
             raise ValueError(
                 "finished requires an empty argument object"
                 if tool_name == "finished"
-                else "act requires left and/or right arm targets"
+                else _act_target_error(tuple(arm_map))
             )
 
         directive = self.compile_call(
@@ -528,12 +872,16 @@ class TrajectoryActHarness:
         if tool_name != "act":
             raise ValueError("Expected act targets or finished() without arguments")
 
-        targets = self._parse_targets(arguments)
         arm_map = self._resolve_arm_map(spec.arm_names())
+        self._last_arm_count = len(arm_map)
+        targets = self._parse_targets(arguments, allowed_arms=tuple(arm_map))
         compiled_arms: dict[str, ArmPoseTarget] = {}
 
-        adapter_offset_m = _adapter_tool_offset_m(spec)
-        to_adapter_delta_m = adapter_offset_m - GRASP_POINT_OFFSET_M
+        to_adapter_delta_m = (
+            _adapter_tool_offset_m(spec) - GRASP_POINT_OFFSET_M
+            if _uses_robodojo_x5_tcp_offset(spec)
+            else 0.0
+        )
 
         for arm, target in targets.items():
             dev_name = arm_map[arm]
@@ -584,7 +932,10 @@ class TrajectoryActHarness:
                 gripper=target.get("gripper"),
             )
 
-        raw_cap = spec.metadata.get("pear_max_control_steps", 100)
+        raw_cap = self._metadata.get(
+            "max_control_steps",
+            spec.metadata.get("pear_max_control_steps", 100),
+        )
         step_cap = max(1, min(500, int(raw_cap)))
         return CompiledDirective(
             kind="robot_action",

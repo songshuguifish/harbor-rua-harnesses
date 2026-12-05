@@ -1,0 +1,17 @@
+extends: ../harness.yaml
+name: trajectory_act_robodojo
+version: "0.2.0"
+description: >
+  RoboDojo dual-arm Trajectory-Act preset: extends the universal Trajectory-Act
+  harness with min_arms=2/max_arms=2 and exact RoboDojo dual-arm rejection phrasing
+  and world-frame conventions.
+
+requirements:
+  min_arms: 2
+  max_arms: 2
+
+sampling:
+  format_error_template: "Action rejected; neither arm moved. Error: {error}"
+
+metadata:
+  embodiment_preset: robodojo

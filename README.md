@@ -29,14 +29,14 @@ When benchmark presets or per-task tweaks are needed, harnesses compose cleanly 
 | **JustRUA (Flat Dual-Arm)** | `harnesses/roboprobe_justrua/dual_arm_flat.yaml` | Paper-exact `left_*` / `right_*` schema | `tool_calls` | No (`min_arms: 2`) | Yes | Built-in stdlib kernel |
 | **Direct EEF** | `harnesses/direct_eef/harness.yaml` | Open-RUA pose + B-spline + gripper | `tool_calls` | Yes | Yes | None |
 | **Stitched Multi-View** | `harnesses/stitched_multiview/harness.yaml` | User visual & context hooks | `tool_calls` | Yes | Yes | None |
-| **Trajectory-Act** | `harnesses/trajectory_act/harness.yaml` | RoboDojo full-history `act`/`finished` | `tool_calls` | No (`min_arms: 2`) | Yes | Optional `pillow` (JPEG) |
+| **Trajectory-Act** | `harnesses/trajectory_act/harness.yaml` | Full-history isomorphic `act`/`finished` | `tool_calls` | Yes | Yes | Optional `pillow` (JPEG) |
 
 ### Reusable Mixins (`mixins/`)
 
 - `mixins/python_scratchpad.yaml` — Adds a persistent `run_python` scratchpad tool (+ `numpy`/`pillow` runtime check) to any tool-calling harness.
 - `mixins/stitched_multiview.yaml` — Layers horizontal camera stitching + Turn-0/latest image retention hooks onto any harness.
 
-> Paper-exact benchmark presets live under `harnesses/pear/presets/` (`libero.yaml`, `robodojo.yaml`) using `extends: ../harness.yaml` + `system_prompt_append`.
+> Paper-exact benchmark presets live under `harnesses/pear/presets/` and `harnesses/trajectory_act/presets/` (`libero.yaml`, `robodojo.yaml`) using `extends: ../harness.yaml`.
 
 ## Usage with Harbor (`robot-1`)
 

@@ -68,7 +68,7 @@ Call finished() with no arguments when the observations support achievement of t
 
 ### Pose Convention
 Positions are absolute [x,y,z] in meters. Orientations are absolute fixed-axis XYZ angles divided by pi.
-Both use RoboDojo's fixed world frame and three decimal places. State reports left and right arms separately;
+Both use the robot's fixed world frame and three decimal places. State reports left and right arms separately;
 each ee_pose is [x,y,z,roll/pi,pitch/pi,yaw/pi]. Positions refer to the center between the gripping faces.
 Gripper commands and measurements are numeric values in [0,1]: 0 fully closed, 1 fully open,
 intermediate values specify intermediate opening targets.
@@ -77,10 +77,15 @@ Only specify targets that should change. Omitted gripper retains its previous co
 gripper value is an observation, not a command and not evidence by itself of a successful grasp.
 
 ### Direction Convention
-In RoboDojo's fixed world frame: forward=+Y, backward=-Y, left=-X, right=+X, up=+Z, down=-Z.
+In the robot's fixed world frame: forward=+Y, backward=-Y, left=-X, right=+X, up=+Z, down=-Z.
 The frame does not rotate with the cameras. Clockwise is viewed from above (+Z).
 At zero orientation the tool's outward axis points along +X.
-Image directions refer to the specified image view, not the fixed-frame directions."""
+Image directions refer to the specified image view, not the fixed-frame directions.
+
+### Motion Guidance
+- For long-range moves, lift to safe clearance before translating horizontally, then descend vertically to avoid sweeping nearby objects.
+- To grasp an object, move to the grasp pose first and close the gripper in a separate act call; opening the gripper may be combined with arm motion.
+- When rotating a held object by a large angle, use smaller incremental rotations to avoid slipping."""
 
 _ARMS: tuple[str, str] = ("left", "right")
 _CAMERAS: tuple[tuple[tuple[str, ...], str], ...] = (

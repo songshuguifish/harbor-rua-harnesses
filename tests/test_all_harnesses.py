@@ -519,6 +519,10 @@ def test_trajectory_act_robodojo_protocol_partial_hold_and_rejections() -> None:
     assert traj.response_mode == "tool_calls"
     assert traj.sampling.parallel_tool_calls is False
     assert traj.sampling.max_consecutive_format_errors == 20
+    sys_prompt = traj.render_system_prompt(dojo_spec)
+    assert "RoboDojo" not in sys_prompt
+    assert "### Motion Guidance" in sys_prompt
+    assert sys_prompt == traj.__class__().render_system_prompt(dojo_spec)
 
     # Verify modal top-down grasp gimbal-lock orientation matches scipy as_euler("xyz") / pi
     top_down_obs = dojo_obs.model_copy(

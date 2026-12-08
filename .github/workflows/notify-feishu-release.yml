@@ -1,0 +1,153 @@
+name: Notify Feishu Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+
+jobs:
+  notify-feishu:
+    if: ${{ secrets.FEISHU_RELEASE_WEBHOOK != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Send GitHub-Release-style Feishu Card 2.0
+        env:
+          FEISHU_RELEASE_WEBHOOK: ${{ secrets.FEISHU_RELEASE_WEBHOOK }}
+          FEISHU_RELEASE_WEBHOOK_SECRET: ${{ secrets.FEISHU_RELEASE_WEBHOOK_SECRET }}
+          GH_REPO: ${{ github.repository }}
+          GH_REF_NAME: ${{ github.ref_name }}
+          GH_REF_TYPE: ${{ github.ref_type }}
+          GH_ACTOR: ${{ github.actor }}
+          GH_SERVER_URL: ${{ github.server_url }}
+        run: |
+          python3 - <<'PY'
+          import base64
+          import hashlib
+          import hmac
+          import json
+          import os
+          import re
+          import time
+          import urllib.request
+          from datetime import datetime, timezone
+
+          webhook = os.environ["FEISHU_RELEASE_WEBHOOK"].strip()
+          secret = os.environ.get("FEISHU_RELEASE_WEBHOOK_SECRET", "").strip()
+          repo = os.environ["GH_REPO"]
+          repo_short = repo.split("/")[-1]
+          ref_name = os.environ["GH_REF_NAME"]
+          ref_type = os.environ.get("GH_REF_TYPE", "branch")
+          actor = os.environ["GH_ACTOR"]
+          repo_url = f"{os.environ['GH_SERVER_URL']}/{repo}"
+
+          event_path = os.environ.get("GITHUB_EVENT_PATH", "")
+          event = {}
+          if event_path and os.path.isfile(event_path):
+              with open(event_path, encoding="utf-8") as fh:
+                  event = json.load(fh)
+
+          compare_url = event.get("compare") or repo_url
+          raw_commits = event.get("commits") or []
+          conv_re = re.compile(
+              r"^(?P<ctype>feat|fix|perf|refactor|docs|chore|ci|test|build)"
+              r"(?P<scope>\([^)]+\))?(?P<breaking>!)?:[ \t]*(?P<desc>.+)$"
+          )
+
+          breaking = []
+          changed = []
+          fallback = []
+          for c in raw_commits[:12]:
+              subj = str(c.get("message", "")).splitlines()[0].strip()
+              if not subj:
+                  continue
+              m = conv_re.match(subj)
+              if m:
+                  ctype = m.group("ctype")
+                  scope = m.group("scope") or ""
+                  bullet = f"- `{ctype}{scope}` {m.group('desc').strip()}"
+                  if m.group("breaking"):
+                      breaking.append(bullet)
+                  elif ctype in ("chore", "ci", "test"):
+                      fallback.append(bullet)
+                  else:
+                      changed.append(bullet)
+              else:
+                  changed.append(f"- {subj}")
+
+          if not changed and fallback:
+              changed = fallback[:8]
+          if not changed:
+              head_msg = str((event.get("head_commit") or {}).get("message", "")).splitlines()
+              first = head_msg[0].strip() if head_msg else f"更新 {ref_name}"
+              changed = [f"- {first}"]
+
+          date_text = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+          badge = "Latest" if ref_type == "tag" else "main"
+          badge_color = "green" if ref_type == "tag" else "neutral"
+          title = f"{repo_short} · {ref_name}"
+
+          elements = []
+          if breaking:
+              elements.append({"tag": "markdown", "content": "**Breaking Changes**\n" + "\n".join(breaking[:8])})
+          elements.append({"tag": "markdown", "content": "**What's Changed**\n" + "\n".join(changed[:8])})
+          elements.append({"tag": "hr"})
+          elements.append(
+              {
+                  "tag": "markdown",
+                  "content": (
+                      f"<font color='grey'>Full Changelog: </font>[Compare Changes]({compare_url})"
+                      f"  ·  [Repository]({repo_url})"
+                  ),
+                  "text_size": "notation",
+              }
+          )
+
+          card = {
+              "schema": "2.0",
+              "config": {
+                  "update_multi": True,
+                  "width_mode": "default",
+                  "enable_forward": True,
+                  "summary": {"content": f"{title} ({date_text})"},
+              },
+              "header": {
+                  "title": {"tag": "plain_text", "content": title},
+                  "subtitle": {"tag": "plain_text", "content": f"{date_text} · pushed by {actor}"},
+                  "template": "default",
+                  "text_tag_list": [
+                      {"tag": "text_tag", "text": {"tag": "plain_text", "content": badge}, "color": badge_color}
+                  ],
+              },
+              "body": {
+                  "direction": "vertical",
+                  "padding": "12px 16px 16px 16px",
+                  "vertical_spacing": "10px",
+                  "elements": elements,
+              },
+          }
+
+          payload = {"msg_type": "interactive", "card": card}
+          if secret:
+              ts = int(time.time())
+              sign = base64.b64encode(
+                  hmac.new(f"{ts}\n{secret}".encode("utf-8"), digestmod=hashlib.sha256).digest()
+              ).decode("utf-8")
+              payload["timestamp"] = str(ts)
+              payload["sign"] = sign
+
+          req = urllib.request.Request(
+              webhook,
+              data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+              headers={"Content-Type": "application/json; charset=utf-8"},
+              method="POST",
+          )
+          with urllib.request.urlopen(req, timeout=15) as resp:
+              body = json.loads(resp.read().decode("utf-8", errors="replace"))
+          code = body.get("code", body.get("StatusCode", 0))
+          if code != 0:
+              raise SystemExit(f"Feishu webhook error: {body}")
+          print("Sent Feishu notification:", body)
+          PY

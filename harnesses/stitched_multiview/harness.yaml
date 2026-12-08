@@ -9,7 +9,8 @@ description: >
 response_mode: tool_calls
 
 requirements:
-  required_actions: [pose, control]
+  required_actions: [move, control]
+  required_move_spaces: [eef_pose]
   min_arms: 1
 
 observation:
@@ -34,7 +35,8 @@ system_prompt: |
 tools:
   - name: move_arm
     description: Move a robot arm to an absolute world pose (meters, degrees RPY).
-    required_action_kind: pose
+    required_action_kind: move
+    required_action_space: eef_pose
     parameters:
       type: object
       required: [arm, x, y, z]
@@ -61,16 +63,18 @@ tools:
         {% set rr = args.get("roll") if args.get("roll") is not none else 180.0 %}
         {% set pp = args.get("pitch") if args.get("pitch") is not none else 0.0 %}
         {% set yy = args.get("yaw") if args.get("yaw") is not none else 0.0 %}
-        kind: pose
+        kind: move
         expected_state_version: {{ state_version | tojson }}
+        space: eef_pose
         arms:
           {{ dev | tojson }}:
             mode: absolute
             frame: world
-            pose:
-              position: {{ [px, py, pz] | tojson }}
-              quaternion: {{ [rr, pp, yy] | rpy_deg_to_quat | tojson }}
-            gripper: {{ args.get("gripper") | tojson }}
+            waypoints:
+              - pose:
+                  position: {{ [px, py, pz] | tojson }}
+                  quaternion: {{ [rr, pp, yy] | rpy_deg_to_quat | tojson }}
+                gripper: {{ args.get("gripper") | tojson }}
         guard:
           profile: approach
           max_control_steps: 25

@@ -10,7 +10,8 @@ description: >
 response_mode: tool_calls
 
 requirements:
-  required_actions: [pose, control]
+  required_actions: [move, control]
+  required_move_spaces: [eef_pose]
   min_arms: 1
 
 observation:
@@ -55,7 +56,8 @@ system_prompt: |
 tools:
   - name: move_to
     description: Move one or more arms to absolute world poses (meters) with ZAP angles (deg).
-    required_action_kind: pose
+    required_action_kind: move
+    required_action_space: eef_pose
     parameters:
       type: object
       required: [arms]
@@ -80,8 +82,9 @@ tools:
         {% if args.get("arms") is not mapping or not args.arms %}
           {{ fail("move_to requires a non-empty 'arms' object keyed by arm name") }}
         {% endif %}
-        kind: pose
+        kind: move
         expected_state_version: {{ state_version | tojson }}
+        space: eef_pose
         arms:
         {% for arm_name, a in args.arms.items() %}
           {% if a is not mapping %}
@@ -95,9 +98,10 @@ tools:
           {{ arm_name | tojson }}:
             mode: absolute
             frame: world
-            pose:
-              position: {{ [a.x, a.y, a.z] | tojson }}
-              quaternion: {{ [a.slot_yaw_deg, a.tilt_deg, a.tilt_dir_deg] | zap_deg_to_quat | tojson }}
+            waypoints:
+              - pose:
+                  position: {{ [a.x, a.y, a.z] | tojson }}
+                  quaternion: {{ [a.slot_yaw_deg, a.tilt_deg, a.tilt_dir_deg] | zap_deg_to_quat | tojson }}
         {% endfor %}
         guard:
           profile: approach
@@ -105,7 +109,8 @@ tools:
 
   - name: set_gripper
     description: Set jaw opening (0.0=closed .. 1.0=open) for one or more arms simultaneously.
-    required_action_kind: pose
+    required_action_kind: move
+    required_action_space: eef_pose
     parameters:
       type: object
       required: [openings]
@@ -120,16 +125,18 @@ tools:
         {% if args.get("openings") is not mapping or not args.openings %}
           {{ fail("set_gripper requires a non-empty 'openings' object keyed by arm name") }}
         {% endif %}
-        kind: pose
+        kind: move
         expected_state_version: {{ state_version | tojson }}
+        space: eef_pose
         arms:
         {% for arm_name, opening in args.openings.items() %}
           {% if opening is none %}
             {{ fail("set_gripper opening for arm '" ~ arm_name ~ "' must be a number in [0.0, 1.0]") }}
           {% endif %}
           {{ arm_name | tojson }}:
-            pose: null
-            gripper: {{ opening | tojson }}
+            waypoints:
+              - pose: null
+                gripper: {{ opening | tojson }}
         {% endfor %}
         guard:
           max_control_steps: 6

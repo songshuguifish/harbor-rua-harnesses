@@ -22,11 +22,10 @@ from harbor_rua.contracts import (
     DeviceSpec,
     EmbodimentSpec,
     ExecutionReceipt,
-    PoseAction,
+    MoveAction,
     PoseSE3,
     ResetParams,
     RobotObservation,
-    TrajectoryAction,
 )
 from harbor_rua.guards import (
     CompatibilityError,
@@ -81,7 +80,9 @@ def _make_robodojo_dual_arm_spec_and_obs() -> tuple[EmbodimentSpec, RobotObserva
             CameraSpec(name="right_wrist", role="wrist", width=512, height=512),
         ],
         capabilities=ControlCapabilities(
-            supported_actions=["pose", "trajectory", "device", "control"],
+            supported_actions=["move", "chunk", "device", "control"],
+            move_spaces=["eef_pose", "joint"],
+            chunk_spaces=["joint"],
             supported_clock_modes=["paused", "realtime"],
             pose_solver="native_ik",
             rotation_dof="full",
@@ -205,9 +206,9 @@ def test_pear_universal_handles_both_libero_single_arm_and_robodojo_dual_arm(
     )
     assert len(invs_single) == 1
     act_single = invs_single[0].directive.action
-    assert isinstance(act_single, PoseAction)
+    assert isinstance(act_single, MoveAction)
     assert set(act_single.arms.keys()) == {"arm"}
-    assert act_single.arms["arm"].gripper == 0.0
+    assert act_single.arms["arm"].waypoints[0].gripper == 0.0
     assert validate_robot_action(act_single, single_spec) is None
 
     # 2. Dual-arm (RoboDojo-like)
@@ -238,12 +239,14 @@ def test_pear_universal_handles_both_libero_single_arm_and_robodojo_dual_arm(
     )
     assert len(invs_dojo) == 1
     act_dojo = invs_dojo[0].directive.action
-    assert isinstance(act_dojo, PoseAction)
+    assert isinstance(act_dojo, MoveAction)
     assert set(act_dojo.arms.keys()) == {"left_arm", "right_arm"}
-    assert act_dojo.arms["left_arm"].gripper is None
-    assert act_dojo.arms["right_arm"].gripper == 0.0
-    assert act_dojo.arms["right_arm"].pose is not None
-    assert act_dojo.arms["right_arm"].pose.position == pytest.approx((0.0, 0.0, -0.05))
+    assert act_dojo.arms["left_arm"].waypoints[0].gripper is None
+    assert act_dojo.arms["right_arm"].waypoints[0].gripper == 0.0
+    assert act_dojo.arms["right_arm"].waypoints[0].pose is not None
+    assert act_dojo.arms["right_arm"].waypoints[0].pose.position == pytest.approx(
+        (0.0, 0.0, -0.05)
+    )
     assert validate_robot_action(act_dojo, dojo_spec) is None
 
 
@@ -290,7 +293,7 @@ def test_all_other_harnesses_work_on_single_and_dual_arm(tmp_path: Path) -> None
     pose_only_spec = single_spec.model_copy(
         update={
             "capabilities": single_spec.capabilities.model_copy(
-                update={"supported_actions": ["pose", "control"]}
+                update={"supported_actions": ["move", "control"]}
             )
         }
     )
@@ -314,7 +317,7 @@ def test_all_other_harnesses_work_on_single_and_dual_arm(tmp_path: Path) -> None
         dojo_spec,
         state_version=0,
     )
-    assert isinstance(zap_move.action, PoseAction)
+    assert isinstance(zap_move.action, MoveAction)
     assert validate_robot_action(zap_move.action, dojo_spec) is None
 
     # RoboProbe / JustRUA universal (works on BOTH single-arm `arm` and dual-arm `left_arm`/`right_arm`)
@@ -327,7 +330,7 @@ def test_all_other_harnesses_work_on_single_and_dual_arm(tmp_path: Path) -> None
         single_spec,
         state_version=0,
     )
-    assert isinstance(jr_single.action, PoseAction)
+    assert isinstance(jr_single.action, MoveAction)
     assert validate_robot_action(jr_single.action, single_spec) is None
 
     jr_dual = jr.compile_call(
@@ -341,7 +344,7 @@ def test_all_other_harnesses_work_on_single_and_dual_arm(tmp_path: Path) -> None
         dojo_spec,
         state_version=0,
     )
-    assert isinstance(jr_dual.action, PoseAction)
+    assert isinstance(jr_dual.action, MoveAction)
     assert validate_robot_action(jr_dual.action, dojo_spec) is None
 
     # RoboProbe / JustRUA flat dual-arm variant (rejects single-arm; maps left/right -> left_arm/right_arm)
@@ -360,7 +363,7 @@ def test_all_other_harnesses_work_on_single_and_dual_arm(tmp_path: Path) -> None
         dojo_spec,
         state_version=0,
     )
-    assert isinstance(jr_flat_act.action, PoseAction)
+    assert isinstance(jr_flat_act.action, MoveAction)
     assert set(jr_flat_act.action.arms.keys()) == {"left_arm", "right_arm"}
     assert validate_robot_action(jr_flat_act.action, dojo_spec) is None
 
@@ -384,7 +387,8 @@ def test_all_other_harnesses_work_on_single_and_dual_arm(tmp_path: Path) -> None
         dojo_spec,
         state_version=0,
     )
-    assert isinstance(d_traj.action, TrajectoryAction)
+    assert isinstance(d_traj.action, MoveAction)
+    assert d_traj.action.arms["left_arm"].representation == "bspline_control_points"
     assert validate_robot_action(d_traj.action, dojo_spec) is None
 
     # Stitched multi-view
@@ -405,7 +409,7 @@ def test_all_other_harnesses_work_on_single_and_dual_arm(tmp_path: Path) -> None
         dojo_spec,
         state_version=0,
     )
-    assert isinstance(stitched_act.action, PoseAction)
+    assert isinstance(stitched_act.action, MoveAction)
     assert validate_robot_action(stitched_act.action, dojo_spec) is None
 
 
@@ -660,22 +664,22 @@ def test_trajectory_act_robodojo_protocol_partial_hold_and_rejections() -> None:
     )
     assert len(invs) == 1
     act = invs[0].directive.action
-    assert isinstance(act, PoseAction)
+    assert isinstance(act, MoveAction)
     assert validate_robot_action(act, dojo_spec) is None
-    assert act.arms["left_arm"].pose is not None
+    left_wp = act.arms["left_arm"].waypoints[0]
+    right_wp = act.arms["right_arm"].waypoints[0]
+    assert left_wp.pose is not None
     rot_left = quat_to_rotmat(dojo_obs.devices["left_arm"].grasp_site_pose.quaternion)
     expected_adapter_pos = tuple(
         c + (0.155 - 0.1501) * rot_left[i][0] for i, c in enumerate((0.1, 0.2, 0.3))
     )
-    assert act.arms["left_arm"].pose.position == pytest.approx(
-        expected_adapter_pos, abs=1e-6
-    )
-    assert act.arms["left_arm"].pose.quaternion == pytest.approx(
+    assert left_wp.pose.position == pytest.approx(expected_adapter_pos, abs=1e-6)
+    assert left_wp.pose.quaternion == pytest.approx(
         dojo_obs.devices["left_arm"].grasp_site_pose.quaternion
     )
-    assert act.arms["left_arm"].gripper is None
-    assert act.arms["right_arm"].pose is None
-    assert act.arms["right_arm"].gripper == pytest.approx(0.25)
+    assert left_wp.gripper is None
+    assert right_wp.pose is None
+    assert right_wp.gripper == pytest.approx(0.25)
 
     # Accepted receipt formats as empty string (no extra prose before observation)
     ok_receipt = ExecutionReceipt(
@@ -790,7 +794,7 @@ def test_trajectory_act_robodojo_protocol_partial_hold_and_rejections() -> None:
         robot_root_spec,
         state_version=0,
     )
-    assert isinstance(rr_dir.action, PoseAction)
+    assert isinstance(rr_dir.action, MoveAction)
     assert rr_dir.action.arms["left_arm"].frame == "world"
     assert validate_robot_action(rr_dir.action, robot_root_spec) is None
 
@@ -819,7 +823,9 @@ def _make_libero_single_arm_spec_and_obs() -> tuple[EmbodimentSpec, RobotObserva
             CameraSpec(name="robot0_eye_in_hand", role="wrist", width=512, height=512),
         ],
         capabilities=ControlCapabilities(
-            supported_actions=["pose", "trajectory", "device", "control"],
+            supported_actions=["move", "chunk", "device", "control"],
+            move_spaces=["eef_pose"],
+            chunk_spaces=["eef_pose"],
             supported_clock_modes=["paused", "realtime"],
             pose_solver="osc",
             rotation_dof="full",
@@ -965,15 +971,16 @@ def test_trajectory_act_libero_single_arm_and_presets() -> None:
         )
         assert len(invs) == 1
         act = invs[0].directive.action
-        assert isinstance(act, PoseAction)
+        assert isinstance(act, MoveAction)
         assert validate_robot_action(act, libero_spec) is None
         assert set(act.arms.keys()) == {"arm"}
-        assert act.arms["arm"].pose is not None
-        assert act.arms["arm"].pose.position == pytest.approx((0.05, -0.10, 0.95))
-        assert act.arms["arm"].pose.quaternion == pytest.approx(
+        wp0 = act.arms["arm"].waypoints[0]
+        assert wp0.pose is not None
+        assert wp0.pose.position == pytest.approx((0.05, -0.10, 0.95))
+        assert wp0.pose.quaternion == pytest.approx(
             libero_obs.devices["arm"].grasp_site_pose.quaternion
         )
-        assert act.arms["arm"].gripper is None
+        assert wp0.gripper is None
         assert act.guard.max_control_steps == 100
 
         # Gripper-only call emits pose=None
@@ -993,9 +1000,9 @@ def test_trajectory_act_libero_single_arm_and_presets() -> None:
             state_version=1,
         )
         grip_act = grip_invs[0].directive.action
-        assert isinstance(grip_act, PoseAction)
-        assert grip_act.arms["arm"].pose is None
-        assert grip_act.arms["arm"].gripper == pytest.approx(0.0)
+        assert isinstance(grip_act, MoveAction)
+        assert grip_act.arms["arm"].waypoints[0].pose is None
+        assert grip_act.arms["arm"].waypoints[0].gripper == pytest.approx(0.0)
         assert validate_robot_action(grip_act, libero_spec) is None
 
         # Dual-arm keys are rejected on LIBERO
@@ -1080,14 +1087,13 @@ def test_yaml_harnesses_handle_partial_pose_hold_and_malformed_args() -> None:
     jr_y_only = jr.compile_call(
         "move_eef", {"arms": {"left_arm": {"y": 0.15}}}, dojo_spec, state_version=0
     )
-    assert isinstance(jr_y_only.action, PoseAction)
-    assert jr_y_only.action.arms["left_arm"].pose is not None
-    assert jr_y_only.action.arms["left_arm"].pose.position == pytest.approx(
+    assert isinstance(jr_y_only.action, MoveAction)
+    jr_wp = jr_y_only.action.arms["left_arm"].waypoints[0]
+    assert jr_wp.pose is not None
+    assert jr_wp.pose.position == pytest.approx(
         (left_pose.position[0], 0.15, left_pose.position[2])
     )
-    assert jr_y_only.action.arms["left_arm"].pose.quaternion == pytest.approx(
-        left_pose.quaternion
-    )
+    assert jr_wp.pose.quaternion == pytest.approx(left_pose.quaternion)
 
     # 2. roboprobe_justrua dual_arm_flat
     jr_flat = load_harness(HARNESSES_DIR / "roboprobe_justrua" / "dual_arm_flat.yaml")
@@ -1099,14 +1105,13 @@ def test_yaml_harnesses_handle_partial_pose_hold_and_malformed_args() -> None:
     jr_flat_y = jr_flat.compile_call(
         "move_eef", {"left_y": 0.15}, dojo_spec, state_version=0
     )
-    assert isinstance(jr_flat_y.action, PoseAction)
-    assert jr_flat_y.action.arms["left_arm"].pose is not None
-    assert jr_flat_y.action.arms["left_arm"].pose.position == pytest.approx(
+    assert isinstance(jr_flat_y.action, MoveAction)
+    jr_flat_wp = jr_flat_y.action.arms["left_arm"].waypoints[0]
+    assert jr_flat_wp.pose is not None
+    assert jr_flat_wp.pose.position == pytest.approx(
         (left_pose.position[0], 0.15, left_pose.position[2])
     )
-    assert jr_flat_y.action.arms["left_arm"].pose.quaternion == pytest.approx(
-        left_pose.quaternion
-    )
+    assert jr_flat_wp.pose.quaternion == pytest.approx(left_pose.quaternion)
 
     # 3. direct_eef: absolute mode never silently snaps to identity_quat
     direct = load_harness(HARNESSES_DIR / "direct_eef" / "harness.yaml")
@@ -1124,11 +1129,10 @@ def test_yaml_harnesses_handle_partial_pose_hold_and_malformed_args() -> None:
         dojo_spec,
         state_version=0,
     )
-    assert isinstance(d_delta.action, PoseAction)
-    assert d_delta.action.arms["left_arm"].pose is not None
-    assert d_delta.action.arms["left_arm"].pose.quaternion == pytest.approx(
-        (1.0, 0.0, 0.0, 0.0)
-    )
+    assert isinstance(d_delta.action, MoveAction)
+    d_delta_wp = d_delta.action.arms["left_arm"].waypoints[0]
+    assert d_delta_wp.pose is not None
+    assert d_delta_wp.pose.quaternion == pytest.approx((1.0, 0.0, 0.0, 0.0))
     # Absolute mode after observation holds current quaternion
     direct.format_observation(dojo_obs, dojo_spec)
     d_abs_hold = direct.compile_call(
@@ -1137,11 +1141,10 @@ def test_yaml_harnesses_handle_partial_pose_hold_and_malformed_args() -> None:
         dojo_spec,
         state_version=0,
     )
-    assert isinstance(d_abs_hold.action, PoseAction)
-    assert d_abs_hold.action.arms["left_arm"].pose is not None
-    assert d_abs_hold.action.arms["left_arm"].pose.quaternion == pytest.approx(
-        left_pose.quaternion
-    )
+    assert isinstance(d_abs_hold.action, MoveAction)
+    d_abs_wp = d_abs_hold.action.arms["left_arm"].waypoints[0]
+    assert d_abs_wp.pose is not None
+    assert d_abs_wp.pose.quaternion == pytest.approx(left_pose.quaternion)
     with pytest.raises(ValueError):
         direct.compile_call("move_pose", {"arm": "left_arm"}, dojo_spec)
     with pytest.raises(ValueError):

@@ -10,7 +10,8 @@ response_mode: tool_calls
 plugin: ./plugin.py:TrajectoryActHarness
 
 requirements:
-  required_actions: [pose, control]
+  required_actions: [move, control]
+  required_move_spaces: [eef_pose]
   min_arms: 1
 
 sampling:

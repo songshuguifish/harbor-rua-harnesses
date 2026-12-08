@@ -9,7 +9,8 @@ description: >
 response_mode: tool_calls
 
 requirements:
-  required_actions: [pose, control]
+  required_actions: [move, control]
+  required_move_spaces: [eef_pose]
   min_arms: 2
 
 observation:
@@ -50,7 +51,8 @@ tools:
       Command absolute world-frame grasp-point targets for left and/or right arms in one call.
       Omit an arm's keys to leave it untouched; omitted pose/orientation fields hold the arm's
       current pose when available; omit *_gripper to preserve retained grip.
-    required_action_kind: pose
+    required_action_kind: move
+    required_action_space: eef_pose
     parameters:
       type: object
       additionalProperties: false
@@ -75,8 +77,9 @@ tools:
         {% set left_dev = "left_arm" if "left_arm" in arms else ("left" if "left" in arms else arms[0]) %}
         {% set right_dev = "right_arm" if "right_arm" in arms else ("right" if "right" in arms else arms[1]) %}
         {% set active = namespace(count=0) %}
-        kind: pose
+        kind: move
         expected_state_version: {{ state_version | tojson }}
+        space: eef_pose
         arms:
         {% for prefix, target_dev in [("left", left_dev), ("right", right_dev)] %}
           {% set px = args.get(prefix ~ "_x") %}
@@ -98,23 +101,25 @@ tools:
           {{ target_dev | tojson }}:
             mode: absolute
             frame: world
-            {% if has_any_pose %}
-              {% set tx = px if px is not none else cur_fb.grasp_site_pose.position[0] %}
-              {% set ty = py if py is not none else cur_fb.grasp_site_pose.position[1] %}
-              {% set tz = pz if pz is not none else cur_fb.grasp_site_pose.position[2] %}
-              {% if not has_any_ori and cur_fb is not none %}
-                {% set q = cur_fb.grasp_site_pose.quaternion | list %}
+            waypoints:
+              {% if has_any_pose %}
+                {% set tx = px if px is not none else cur_fb.grasp_site_pose.position[0] %}
+                {% set ty = py if py is not none else cur_fb.grasp_site_pose.position[1] %}
+                {% set tz = pz if pz is not none else cur_fb.grasp_site_pose.position[2] %}
+                {% if not has_any_ori and cur_fb is not none %}
+                  {% set q = cur_fb.grasp_site_pose.quaternion | list %}
+                {% else %}
+                  {% set cur_ori = (cur_fb.grasp_site_pose.quaternion | quat_to_rpy_deg) if cur_fb is not none else {"roll_deg": 180.0, "pitch_deg": 0.0, "yaw_deg": 0.0} %}
+                  {% set q = [rr if rr is not none else cur_ori.roll_deg, pp if pp is not none else cur_ori.pitch_deg, yy if yy is not none else cur_ori.yaw_deg] | rpy_deg_to_quat %}
+                {% endif %}
+              - pose:
+                  position: {{ [tx, ty, tz] | tojson }}
+                  quaternion: {{ q | tojson }}
+                gripper: {{ gr | tojson }}
               {% else %}
-                {% set cur_ori = (cur_fb.grasp_site_pose.quaternion | quat_to_rpy_deg) if cur_fb is not none else {"roll_deg": 180.0, "pitch_deg": 0.0, "yaw_deg": 0.0} %}
-                {% set q = [rr if rr is not none else cur_ori.roll_deg, pp if pp is not none else cur_ori.pitch_deg, yy if yy is not none else cur_ori.yaw_deg] | rpy_deg_to_quat %}
+              - pose: null
+                gripper: {{ gr | tojson }}
               {% endif %}
-            pose:
-              position: {{ [tx, ty, tz] | tojson }}
-              quaternion: {{ q | tojson }}
-            {% else %}
-            pose: null
-            {% endif %}
-            gripper: {{ gr | tojson }}
           {% endif %}
         {% endfor %}
         {% if active.count == 0 %}

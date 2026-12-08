@@ -35,10 +35,11 @@ from harbor_rua.codecs.orientation import (
     rpy_to_quat,
 )
 from harbor_rua.contracts.actions import (
-    ArmPoseTarget,
+    ArmMoveTarget,
     ControlAction,
     MotionGuard,
-    PoseAction,
+    MoveAction,
+    MoveWaypoint,
     PoseSE3,
 )
 from harbor_rua.contracts.embodiment import EmbodimentSpec, QuatWXYZ, Vec3
@@ -435,7 +436,8 @@ class TrajectoryActHarness:
             config.requirements.to_requirements()
             if config is not None
             else HarnessRequirements(
-                required_actions=frozenset({"pose", "control"}),
+                required_actions=frozenset({"move", "control"}),
+                required_move_spaces=frozenset({"eef_pose"}),
                 min_arms=1,
             )
         )
@@ -875,7 +877,7 @@ class TrajectoryActHarness:
         arm_map = self._resolve_arm_map(spec.arm_names())
         self._last_arm_count = len(arm_map)
         targets = self._parse_targets(arguments, allowed_arms=tuple(arm_map))
-        compiled_arms: dict[str, ArmPoseTarget] = {}
+        compiled_arms: dict[str, ArmMoveTarget] = {}
 
         to_adapter_delta_m = (
             _adapter_tool_offset_m(spec) - GRASP_POINT_OFFSET_M
@@ -925,11 +927,15 @@ class TrajectoryActHarness:
                 )
                 pose_obj = PoseSE3(position=pos_adapter, quaternion=quat_world)
 
-            compiled_arms[dev_name] = ArmPoseTarget(
+            compiled_arms[dev_name] = ArmMoveTarget(
                 mode="absolute",
                 frame="world",
-                pose=pose_obj,
-                gripper=target.get("gripper"),
+                waypoints=[
+                    MoveWaypoint(
+                        pose=pose_obj,
+                        gripper=target.get("gripper"),
+                    )
+                ],
             )
 
         raw_cap = self._metadata.get(
@@ -939,9 +945,10 @@ class TrajectoryActHarness:
         step_cap = max(1, min(500, int(raw_cap)))
         return CompiledDirective(
             kind="robot_action",
-            action=PoseAction(
+            action=MoveAction(
                 request_id=f"{self.name}_{uuid.uuid4().hex[:10]}",
                 expected_state_version=state_version,
+                space="eef_pose",
                 arms=compiled_arms,
                 guard=MotionGuard(profile="standard", max_control_steps=step_cap),
             ),

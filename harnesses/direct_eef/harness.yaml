@@ -4,7 +4,8 @@ version: "0.3.0"
 description: Direct EEF pose + B-spline trajectory + gripper + finish harness (Open-RUA style).
 
 requirements:
-  required_actions: [pose, device, control]
+  required_actions: [move, device, control]
+  required_move_spaces: [eef_pose]
   min_arms: 1
 
 system_prompt: |
@@ -18,7 +19,8 @@ system_prompt: |
 tools:
   - name: move_pose
     description: Move an arm end-effector to a target 3D pose (absolute world or delta).
-    required_action_kind: pose
+    required_action_kind: move
+    required_action_space: eef_pose
     parameters:
       type: object
       required: [arm, position]
@@ -54,23 +56,26 @@ tools:
         {% else %}
           {{ fail("move_pose in mode='absolute' requires quaternion_wxyz or rpy_rad when no prior observation is available") }}
         {% endif %}
-        kind: pose
+        kind: move
         expected_state_version: {{ state_version | tojson }}
+        space: eef_pose
         arms:
           {{ dev | tojson }}:
             mode: {{ mode | tojson }}
             frame: {{ frame | tojson }}
-            pose:
-              position: {{ pos | tojson }}
-              quaternion: {{ q | tojson }}
-            gripper: {{ args.get("gripper") | tojson }}
+            waypoints:
+              - pose:
+                  position: {{ pos | tojson }}
+                  quaternion: {{ q | tojson }}
+                gripper: {{ args.get("gripper") | tojson }}
         guard:
           profile: {{ (args.get("profile") if args.get("profile") is not none else "approach") | tojson }}
           max_control_steps: {{ (args.get("max_steps") if args.get("max_steps") is not none else 25) | tojson }}
 
   - name: move_trajectory
     description: Execute a smooth 3D pose trajectory (waypoints or clamped B-spline control points).
-    required_action_kind: trajectory
+    required_action_kind: move
+    required_action_space: eef_pose
     parameters:
       type: object
       required: [arm, points]
@@ -92,17 +97,25 @@ tools:
         {% if pts is none %}
           {{ fail("move_trajectory requires non-empty 'points'") }}
         {% endif %}
-        kind: trajectory
+        {% set grips = args.get("grippers") or [] %}
+        kind: move
         expected_state_version: {{ state_version | tojson }}
         space: eef_pose
-        representation: {{ (args.get("representation") if args.get("representation") is not none else "bspline_control_points") | tojson }}
-        tracks:
-          {{ dev | tojson }}: {{ pts | tojson }}
-        {% if args.get("grippers") is not none %}
-        grippers:
-          {{ dev | tojson }}: {{ args.grippers | tojson }}
-        {% endif %}
-        num_samples: {{ (args.get("num_samples") if args.get("num_samples") is not none else 16) | tojson }}
+        arms:
+          {{ dev | tojson }}:
+            mode: absolute
+            frame: world
+            representation: {{ (args.get("representation") if args.get("representation") is not none else "bspline_control_points") | tojson }}
+            num_samples: {{ (args.get("num_samples") if args.get("num_samples") is not none else 16) | tojson }}
+            waypoints:
+            {% for pt in pts %}
+              - pose:
+                  position: {{ [pt[0], pt[1], pt[2]] | tojson }}
+                  quaternion: {{ [pt[3], pt[4], pt[5], pt[6]] | tojson }}
+                {% if loop.index0 < grips | length and grips[loop.index0] is not none %}
+                gripper: {{ grips[loop.index0] | tojson }}
+                {% endif %}
+            {% endfor %}
 
   - name: set_gripper
     description: Set gripper jaw opening (0.0=closed, 1.0=open).

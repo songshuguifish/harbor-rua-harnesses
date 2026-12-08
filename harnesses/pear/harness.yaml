@@ -11,7 +11,8 @@ response_mode: json_block
 json_block_tool: pear_step
 
 requirements:
-  required_actions: [pose]
+  required_actions: [move]
+  required_move_spaces: [eef_pose]
   min_arms: 1
 
 observation:
@@ -107,14 +108,16 @@ system_prompt: |
 tools:
   - name: pear_step
     description: Jinja2 compiler target for multi-arm PEAR fenced JSON blocks.
-    required_action_kind: pose
+    required_action_kind: move
+    required_action_space: eef_pose
     mapping:
       target_kind: robot_action
       template: |
         {% set ctrl_frame = spec.metadata.get("pear_control_frame", "robot_root") if spec.metadata is mapping else "robot_root" %}
         {% set step_cap = spec.metadata.get("pear_max_control_steps", 100) if spec.metadata is mapping else 100 %}
-        kind: pose
+        kind: move
         expected_state_version: {{ state_version | tojson }}
+        space: eef_pose
         arms:
         {% for arm_name in arms %}
           {% set a = args.get(arm_name) %}
@@ -127,14 +130,13 @@ tools:
           {{ arm_name }}:
             mode: delta
             frame: {{ ctrl_frame }}
-            {% if has_arm %}
-            pose:
-              position: [{{ (a.get("x", 0.0) | float) * 0.01 }}, {{ (a.get("y", 0.0) | float) * 0.01 }}, {{ (a.get("z", 0.0) | float) * 0.01 }}]
-              quaternion: {{ [a.get("roll", 0.0) | float, a.get("pitch", 0.0) | float, a.get("yaw", 0.0) | float] | rpy_rad_to_quat | tojson }}
-            {% else %}
-            pose: null
-            {% endif %}
-            gripper: {{ (1.0 if w > 0 else (0.0 if w < 0 else none)) | tojson }}
+            waypoints:
+              - {% if has_arm %}pose:
+                  position: [{{ (a.get("x", 0.0) | float) * 0.01 }}, {{ (a.get("y", 0.0) | float) * 0.01 }}, {{ (a.get("z", 0.0) | float) * 0.01 }}]
+                  quaternion: {{ [a.get("roll", 0.0) | float, a.get("pitch", 0.0) | float, a.get("yaw", 0.0) | float] | rpy_rad_to_quat | tojson }}
+                {% else %}pose: null
+                {% endif %}
+                gripper: {{ (1.0 if w > 0 else (0.0 if w < 0 else none)) | tojson }}
           {% endif %}
         {% endfor %}
         guard:

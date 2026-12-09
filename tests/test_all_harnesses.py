@@ -20,6 +20,7 @@ from harbor_rua.contracts import (
     ChunkAction,
     ControlAction,
     ControlCapabilities,
+    DeviceAction,
     DeviceSpec,
     EmbodimentSpec,
     ExecutionReceipt,
@@ -1318,6 +1319,34 @@ def test_trajectory_act_robolab_single_arm_and_preset() -> None:
         assert wp.pose.position == pytest.approx((0.46, 0.05, 0.22))
         assert wp.gripper == pytest.approx(0.0)
         validate_robot_action(directive.action, spec)
+
+    # Preset-specific tuning: cap=35, rot_tol_rad=0.15, 6-step gripper DeviceAction, and short-move note
+    move_dir = preset.compile_call(
+        "act", {"arm": {"position": [0.46, 0.05, 0.22]}}, spec, state_version=0
+    )
+    assert isinstance(move_dir.action, MoveAction)
+    assert move_dir.action.guard.max_control_steps == 35
+    assert move_dir.action.guard.rot_tol_rad == pytest.approx(0.15)
+    grip_dir = preset.compile_call(
+        "act", {"arm": {"gripper": 0.0}}, spec, state_version=0
+    )
+    assert isinstance(grip_dir.action, DeviceAction)
+    assert grip_dir.action.op == "set_gripper"
+    assert grip_dir.action.steps == 6
+    assert grip_dir.action.params["opening"] == pytest.approx(0.0)
+    validate_robot_action(grip_dir.action, spec)
+    short_rcpt = ExecutionReceipt(
+        request_id="req_short",
+        accepted=True,
+        status="short",
+        stop_reason="pose_tolerance_not_reached",
+        position_error_m={"arm": 0.08},
+        rotation_error_rad={"arm": 0.2},
+        observation=obs,
+    )
+    fmt_short = preset.format_observation(obs, spec, receipt=short_rcpt, turn_index=1)
+    short_texts = [p.text for p in fmt_short.parts if isinstance(p, TextPart)]
+    assert any("stopped early" in t and "pos_err(arm=0.080m)" in t for t in short_texts)
 
 
 def test_robolab_agent_eef_sota_flange_conversion_bounds_and_chunk_execution() -> None:

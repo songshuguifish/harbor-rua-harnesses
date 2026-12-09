@@ -5,7 +5,8 @@ description: >
   NVIDIA RoboLab (DROID Franka Panda + Robotiq 2F-85) single-arm Trajectory-Act preset:
   extends the universal Trajectory-Act harness with min_arms=1/max_arms=1, explicit
   DROID 3-camera ordering/labels, fixed-world-frame direction & auto-termination notes,
-  and default 100-step motion budget.
+  and a balanced 35-step per-turn motion budget (rot_tol_rad=0.15) tuned for 20-60s
+  RoboLab episodes under bounded DLS IK.
 
 requirements:
   min_arms: 1
@@ -22,6 +23,10 @@ sampling:
 
 metadata:
   embodiment_preset: robolab
+  max_control_steps: 35
+  rot_tol_rad: 0.15
+  gripper_hold_steps: 6
+  report_short_moves: true
   camera_labels:
     over_shoulder_left_camera: "Left shoulder camera (over_shoulder_left_camera)"
     over_shoulder_right_camera: "Right shoulder camera (over_shoulder_right_camera)"

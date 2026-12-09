@@ -37,6 +37,7 @@ from harbor_rua.codecs.orientation import (
 from harbor_rua.contracts.actions import (
     ArmMoveTarget,
     ControlAction,
+    DeviceAction,
     MotionGuard,
     MoveAction,
     MoveWaypoint,
@@ -87,6 +88,7 @@ _ROBOLAB_ENVIRONMENT_NOTES = (
     "- over_shoulder_left_camera: fixed external camera over the robot's left shoulder looking across the tabletop.\n"
     "- over_shoulder_right_camera: fixed external camera over the robot's right shoulder looking across the tabletop.\n"
     "- wrist_cam: camera mounted on the Robotiq 2F-85 gripper looking slightly forward and along the approach axis.\n"
+    "- Typical reachable tabletop workspace is roughly x in [0.24, 0.72] m, y in [-0.45, 0.45] m, z >= 0.01 m; avoid targets closer than x=0.22 m to the robot base.\n"
     "- the episode ends automatically as soon as the task goal is satisfied."
 )
 
@@ -703,7 +705,7 @@ class TrajectoryActHarness:
         instruction: str | None = None,
         turn_index: int = 0,
     ) -> FormattedObservation:
-        del receipt, local_state
+        del local_state
         self._last_obs = obs
 
         parts: list[ObservationPart] = []
@@ -763,7 +765,33 @@ class TrajectoryActHarness:
                 f'"{alias}":{{"ee_pose":[{values}],"gripper":{grip:.3f}}}'
             )
 
-        parts.append(TextPart(text="\nState: {" + ",".join(state_entries) + "}"))
+        state_text = "\nState: {" + ",".join(state_entries) + "}"
+        if (
+            self._metadata.get("report_short_moves")
+            and receipt is not None
+            and receipt.accepted
+            and receipt.status == "short"
+        ):
+            detail_bits: list[str] = []
+            if receipt.stop_reason:
+                detail_bits.append(str(receipt.stop_reason))
+            if receipt.position_error_m:
+                pos_str = ",".join(
+                    f"{k}={float(v):.3f}m" for k, v in receipt.position_error_m.items()
+                )
+                detail_bits.append(f"pos_err({pos_str})")
+            if receipt.rotation_error_rad:
+                rot_str = ",".join(
+                    f"{k}={float(v):.2f}rad"
+                    for k, v in receipt.rotation_error_rad.items()
+                )
+                detail_bits.append(f"rot_err({rot_str})")
+            summary = "; ".join(detail_bits) if detail_bits else "step limit reached"
+            state_text += (
+                f"\nNote: previous move stopped early ({summary}). "
+                "Check the updated view and measured state before continuing."
+            )
+        parts.append(TextPart(text=state_text))
         return FormattedObservation(parts=parts)
 
     def format_tool_result(
@@ -905,6 +933,28 @@ class TrajectoryActHarness:
         arm_map = self._resolve_arm_map(spec.arm_names())
         self._last_arm_count = len(arm_map)
         targets = self._parse_targets(arguments, allowed_arms=tuple(arm_map))
+
+        raw_grip_steps = self._metadata.get("gripper_hold_steps")
+        if (
+            raw_grip_steps is not None
+            and "device" in spec.capabilities.supported_actions
+            and len(targets) == 1
+        ):
+            only_alias, only_target = next(iter(targets.items()))
+            if set(only_target) == {"gripper"}:
+                grip_steps = max(1, min(200, int(raw_grip_steps)))
+                return CompiledDirective(
+                    kind="robot_action",
+                    action=DeviceAction(
+                        request_id=f"{self.name}_{uuid.uuid4().hex[:10]}",
+                        expected_state_version=state_version,
+                        device=arm_map[only_alias],
+                        op="set_gripper",
+                        params={"opening": float(only_target["gripper"])},
+                        steps=grip_steps,
+                    ),
+                )
+
         compiled_arms: dict[str, ArmMoveTarget] = {}
 
         to_adapter_delta_m = (
@@ -971,6 +1021,16 @@ class TrajectoryActHarness:
             spec.metadata.get("pear_max_control_steps", 100),
         )
         step_cap = max(1, min(500, int(raw_cap)))
+        guard_kwargs: dict[str, Any] = {
+            "profile": "standard",
+            "max_control_steps": step_cap,
+        }
+        if self._metadata.get("pos_tol_m") is not None:
+            guard_kwargs["pos_tol_m"] = float(self._metadata["pos_tol_m"])
+        if self._metadata.get("rot_tol_rad") is not None:
+            guard_kwargs["rot_tol_rad"] = float(self._metadata["rot_tol_rad"])
+        if self._metadata.get("settle") is not None:
+            guard_kwargs["settle"] = bool(self._metadata["settle"])
         return CompiledDirective(
             kind="robot_action",
             action=MoveAction(
@@ -978,6 +1038,6 @@ class TrajectoryActHarness:
                 expected_state_version=state_version,
                 space="eef_pose",
                 arms=compiled_arms,
-                guard=MotionGuard(profile="standard", max_control_steps=step_cap),
+                guard=MotionGuard(**guard_kwargs),
             ),
         )

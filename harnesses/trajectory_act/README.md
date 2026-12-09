@@ -20,3 +20,48 @@ Full-history, embodiment-agnostic `trajectory_act` harness supporting both **dua
 - `presets/libero.yaml` — Explicit LIBERO single-arm preset (`min_arms: 1, max_arms: 1`, LIBERO camera/direction/auto-end notes).
 - `presets/robodojo.yaml` — Explicit RoboDojo dual-arm preset (`min_arms: 2, max_arms: 2`, exact RoboDojo dual-arm prompt & rejection phrasing).
 - `presets/robolab.yaml` — Explicit NVIDIA RoboLab (DROID) single-arm preset (`min_arms: 1, max_arms: 1`, DROID 3-camera labels/order, direction & reachable workspace notes, `max_control_steps: 35`, `rot_tol_rad: 0.15`, `gripper_hold_steps: 6`, `report_short_moves: true`, and auto-end note).
+
+## RoboLab Quickstart (TI-ONE)
+
+- **Image & Quotas**: `pokebot.tencentcloudcr.com/data-infra/harbor-rua-robolab:v1` (`rsg-ps4kmrdf` / `HCC-N50p-72G` / `gpu_hundredths: 20` / `4C` / `24576 MiB`; shared CFS assets auto-mounted at `/mnt/benchmarks/robolab/assets`; full 120-task catalog in `songshuguifish/harbor-rua-robolab`).
+- **Recommended Controller**: Works on both native `abs_ik` (default, faster transit on short 20s tasks like `BowlStackingLeftOnRightTask`) and `bounded_dls_ik` (gentler near small/rolling objects like `MarkerInMugTask`).
+- **`llm-gateway`**: When using `https://llm-gateway.pokebot.tech/v1`, set `use_previous_response_id: false` and pass your `OPENAI_API_KEY`.
+- **Recommended Budget**: `max_turns: 80` (typical RoboLab episodes finish in `9–23` turns).
+
+```yaml
+# robolab_trajectory_act_job.yaml
+job_name: robolab-trajectory-act-eval
+n_attempts: 1
+n_concurrent_trials: 5
+tasks:
+  - path: /opt/harbor/tasks/robot-1-eval
+environment:
+  type: tione
+  override_cpus: 4
+  override_memory_mb: 24576
+  kwargs:
+    image: pokebot.tencentcloudcr.com/data-infra/harbor-rua-robolab:v1
+    resource_group_id: rsg-ps4kmrdf
+    gpu_type: HCC-N50p-72G
+    gpu_hundredths: 20
+    max_runtime_sec: 2700
+agents:
+  - name: robot-1
+    model_name: openai/gpt-6-astra
+    base_url: https://llm-gateway.pokebot.tech/v1
+    override_timeout_sec: 2400
+    env:
+      OPENAI_API_KEY: "${OPENAI_API_KEY}"
+    kwargs:
+      task: BananaInBowlTask   # e.g. RubiksCubeTask, BowlStackingLeftOnRightTask, ButterAboveRaisinTask, MarkerInMugTask
+      seed: 0
+      execution_mode: container
+      adapter_kwargs:
+        action_mode: abs_ik    # or bounded_dls_ik
+      base_url: https://llm-gateway.pokebot.tech/v1
+      use_previous_response_id: false
+      reasoning_effort: medium
+      reset_timeout_sec: 300
+      max_turns: 80
+      harness: harnesses/trajectory_act/presets/robolab.yaml
+```

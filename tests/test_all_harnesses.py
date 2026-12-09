@@ -1527,3 +1527,40 @@ def test_robolab_agent_eef_sota_flange_conversion_bounds_and_chunk_execution() -
     assert isinstance(dojo_dir.action, MoveAction)
     assert dojo_dir.action.guard.max_control_steps == 3
     validate_robot_action(dojo_dir.action, dojo_spec)
+
+
+def test_trajectory_act_robolab_resizes_1280x720_to_640x360() -> None:
+    import io
+
+    Image = pytest.importorskip("PIL.Image")
+
+    spec, obs = _make_robolab_droid_spec_and_obs()
+    buf = io.BytesIO()
+    Image.new("RGB", (1280, 720), color=(120, 180, 60)).save(buf, format="PNG")
+    raw_png = buf.getvalue()
+    cam_images = {cam: raw_png for cam in obs.cameras}
+
+    robolab_h = load_harness(
+        HARNESSES_DIR / "trajectory_act" / "presets" / "robolab.yaml"
+    )
+    fmt_robolab = robolab_h.format_observation(
+        obs, spec, camera_images=cam_images, turn_index=0
+    )
+    img_parts = [p for p in fmt_robolab.parts if isinstance(p, ImagePart)]
+    assert len(img_parts) == 3
+    for p in img_parts:
+        assert p.data is not None and p.mime_type == "image/jpeg"
+        with Image.open(io.BytesIO(p.data)) as out_im:
+            assert out_im.size == (640, 360)
+
+    # Base trajectory_act (no max_image_dim) keeps native resolution unchanged
+    base_h = load_harness(HARNESSES_DIR / "trajectory_act" / "harness.yaml")
+    fmt_base = base_h.format_observation(
+        obs, spec, camera_images=cam_images, turn_index=0
+    )
+    base_parts = [p for p in fmt_base.parts if isinstance(p, ImagePart)]
+    assert len(base_parts) == 3
+    for p in base_parts:
+        assert p.data is not None and p.mime_type == "image/jpeg"
+        with Image.open(io.BytesIO(p.data)) as out_im:
+            assert out_im.size == (1280, 720)

@@ -19,7 +19,7 @@ Full-history, embodiment-agnostic `trajectory_act` harness supporting both **dua
 - `harness.yaml` — Universal entry (`min_arms: 1`); adapts prompt, camera labels, and tool schema automatically from `EmbodimentSpec` (supports RoboDojo, LIBERO, RoboLab, and MockArm).
 - `presets/libero.yaml` — Explicit LIBERO single-arm preset (`min_arms: 1, max_arms: 1`, LIBERO camera/direction/auto-end notes).
 - `presets/robodojo.yaml` — Explicit RoboDojo dual-arm preset (`min_arms: 2, max_arms: 2`, exact RoboDojo dual-arm prompt & rejection phrasing).
-- `presets/robolab.yaml` — Explicit NVIDIA RoboLab (DROID) single-arm preset (`min_arms: 1, max_arms: 1`, DROID 3-camera labels/order, direction & reachable workspace notes, `max_control_steps: 35`, `rot_tol_rad: 0.15`, `gripper_hold_steps: 6`, `report_short_moves: true`, and auto-end note).
+- `presets/robolab.yaml` — Explicit NVIDIA RoboLab (DROID) single-arm preset (`min_arms: 1, max_arms: 1`, DROID 3-camera labels/order, direction & reachable workspace notes, `max_control_steps: 35`, `rot_tol_rad: 0.15`, `gripper_hold_steps: 6`, `report_short_moves: true`, `max_image_dim: 640` matching official 640×360 JPEG input, and auto-end note).
 
 ## RoboLab Quickstart (TI-ONE)
 

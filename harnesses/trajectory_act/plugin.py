@@ -286,14 +286,21 @@ def quat_to_extrinsic_xyz_over_pi(q: QuatWXYZ) -> tuple[float, float, float]:
     return (out[0], out[1], out[2])
 
 
-def _encode_jpeg_if_available(raw_bytes: bytes) -> tuple[bytes, str] | None:
-    """Convert raw image bytes to JPEG when Pillow is installed."""
+def _encode_jpeg_if_available(
+    raw_bytes: bytes,
+    *,
+    max_image_dim: int | None = None,
+) -> tuple[bytes, str] | None:
+    """Convert raw image bytes to JPEG (with optional aspect-preserving resize) when Pillow is installed."""
     try:
         pil_image: Any = importlib.import_module("PIL.Image")
     except ImportError:
         return None
     with pil_image.open(io.BytesIO(raw_bytes)) as img:
         rgb = img.convert("RGB")
+        if max_image_dim is not None and max_image_dim > 0:
+            resampling = getattr(pil_image, "Resampling", pil_image)
+            rgb.thumbnail((int(max_image_dim), int(max_image_dim)), resampling.BILINEAR)
         buf = io.BytesIO()
         rgb.save(buf, format="JPEG", quality=_JPEG_QUALITY)
         return buf.getvalue(), "image/jpeg"
@@ -721,13 +728,22 @@ class TrajectoryActHarness:
                 goal = (instruction or "").strip()
             parts.append(TextPart(text=f"### Goal\n{goal}\n\n"))
 
+        raw_max_dim = self._metadata.get("max_image_dim")
+        max_image_dim: int | None = None
+        if raw_max_dim is not None:
+            max_image_dim = int(raw_max_dim)
+            if max_image_dim <= 0:
+                raise ValueError(f"max_image_dim must be positive, got {raw_max_dim!r}")
+
         raw_images = camera_images or {}
         cam_entries = self._resolve_camera_entries(list(obs.cameras.keys()), spec)
         for cam_name, label in cam_entries:
             parts.append(TextPart(text=f"{label}: "))
             cam_bytes = raw_images.get(cam_name)
             encoded = (
-                _encode_jpeg_if_available(cam_bytes) if cam_bytes is not None else None
+                _encode_jpeg_if_available(cam_bytes, max_image_dim=max_image_dim)
+                if cam_bytes is not None
+                else None
             )
             if encoded is not None:
                 jpeg_bytes, mime = encoded

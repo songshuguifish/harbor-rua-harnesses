@@ -17,6 +17,7 @@ from harbor_rua.contracts import (
     ArmFeedback,
     CameraObservation,
     CameraSpec,
+    ChunkAction,
     ControlAction,
     ControlCapabilities,
     DeviceSpec,
@@ -1164,3 +1165,336 @@ def test_yaml_harnesses_handle_partial_pose_hold_and_malformed_args() -> None:
     stitched = load_harness(HARNESSES_DIR / "stitched_multiview" / "harness.yaml")
     with pytest.raises(ValueError, match="requires x, y, and z"):
         stitched.compile_call("move_arm", {"arm": "left_arm", "x": 0.2}, dojo_spec)
+
+
+def _make_robolab_droid_spec_and_obs() -> tuple[EmbodimentSpec, RobotObservation]:
+    """Synthetic single-arm NVIDIA RoboLab DROID spec & obs matching RobolabAdapter."""
+    from harbor_rua.codecs.orientation import (
+        normalize_quaternion,
+        quat_multiply,
+        quat_rotate_vec,
+    )
+
+    eef_offset_rot = (0.5, -0.5, 0.5, -0.5)
+    grasp_offset_in_eef = (0.0, 0.0, 0.145)
+    # Downward Robotiq base_link flange pose: local +X points downward (-Z)
+    flange_pos = (0.45, 0.05, 0.35)
+    flange_quat = normalize_quaternion((0.70710678, 0.0, 0.70710678, 0.0))
+    eef_quat = normalize_quaternion(quat_multiply(flange_quat, eef_offset_rot))
+    offset_world = quat_rotate_vec(eef_quat, grasp_offset_in_eef)
+    grasp_pos = (
+        flange_pos[0] + offset_world[0],
+        flange_pos[1] + offset_world[1],
+        flange_pos[2] + offset_world[2],
+    )
+
+    spec = EmbodimentSpec(
+        integration="robolab",
+        embodiment_id="droid_franka_robotiq_2f85",
+        world_frame="world",
+        control_frequency_hz=15.0,
+        max_episode_steps=750,
+        is_simulated=True,
+        devices=[
+            DeviceSpec(
+                name="arm",
+                kind="arm",
+                control_frame="world",
+                grasp_site="robotiq_2f85_fingertip_center",
+                workspace_min_m=(0.05, -0.75, -0.05),
+                workspace_max_m=(0.95, 0.75, 0.95),
+                metadata={
+                    "robot_model": "Franka Panda + Robotiq 2F-85 (DROID)",
+                    "grasp_site_offset_in_eef_m": list(grasp_offset_in_eef),
+                    "eef_offset_rot_wxyz": list(eef_offset_rot),
+                    "gripper_max_opening_m": 0.085,
+                },
+            )
+        ],
+        cameras=[
+            CameraSpec(
+                name="over_shoulder_left_camera", role="side", width=1280, height=720
+            ),
+            CameraSpec(
+                name="over_shoulder_right_camera", role="side", width=1280, height=720
+            ),
+            CameraSpec(name="wrist_cam", role="wrist", width=1280, height=720),
+        ],
+        capabilities=ControlCapabilities(
+            supported_actions=["move", "chunk", "device", "control"],
+            move_spaces=["eef_pose"],
+            chunk_spaces=["eef_pose"],
+            supported_clock_modes=["paused", "realtime"],
+            pose_solver="dls",
+            rotation_dof="full",
+            gripper_mode="binary",
+        ),
+        metadata={
+            "benchmark": "NVlabs/RoboLab",
+            "environment_prompt": (
+                "Single-arm DROID tabletop manipulation setup (Franka Emika Panda 7-DoF arm "
+                "with Robotiq 2F-85 parallel-jaw gripper, max opening 8.5 cm)."
+            ),
+        },
+    )
+    obs = RobotObservation(
+        observation_id="obs_robolab_0",
+        state_version=0,
+        native_steps=0,
+        remaining_steps=750,
+        ended=False,
+        instruction="Pick up the banana and place it in the bowl",
+        observation_profile="rgb_calibrated",
+        devices={
+            "arm": ArmFeedback(
+                grasp_site_pose=PoseSE3(position=grasp_pos, quaternion=eef_quat),
+                gripper_measured=1.0,
+                gripper_command=1.0,
+            )
+        },
+        cameras={
+            "wrist_cam": CameraObservation(
+                name="wrist_cam",
+                image_path="/tmp/wrist.png",
+                width=1280,
+                height=720,
+                captured_at_s=0.0,
+            ),
+            "over_shoulder_left_camera": CameraObservation(
+                name="over_shoulder_left_camera",
+                image_path="/tmp/left.png",
+                width=1280,
+                height=720,
+                captured_at_s=0.0,
+            ),
+            "over_shoulder_right_camera": CameraObservation(
+                name="over_shoulder_right_camera",
+                image_path="/tmp/right.png",
+                width=1280,
+                height=720,
+                captured_at_s=0.0,
+            ),
+        },
+    )
+    return spec, obs
+
+
+def test_trajectory_act_robolab_single_arm_and_preset() -> None:
+    spec, obs = _make_robolab_droid_spec_and_obs()
+    universal = load_harness(HARNESSES_DIR / "trajectory_act" / "harness.yaml")
+    preset = load_harness(HARNESSES_DIR / "trajectory_act" / "presets" / "robolab.yaml")
+    assert preset.name == "trajectory_act_robolab"
+
+    for compiler in (universal, preset):
+        check_compatibility(compiler.requirements(), spec)
+        prompt = compiler.render_system_prompt(spec)
+        assert "forward=+X" in prompt
+        assert "ends automatically" in prompt
+        assert "over_shoulder_left_camera" in prompt
+
+        schemas = compiler.tool_schemas(spec)
+        assert [s["function"]["name"] for s in schemas] == ["act", "finished"]
+        assert set(schemas[0]["function"]["parameters"]["properties"]) == {"arm"}
+
+        formatted = compiler.format_observation(obs, spec, turn_index=0)
+        image_order = [
+            p.camera_name for p in formatted.parts if isinstance(p, ImagePart)
+        ]
+        assert image_order == [
+            "over_shoulder_left_camera",
+            "over_shoulder_right_camera",
+            "wrist_cam",
+        ]
+        # Partial pose hold + gripper close compiles cleanly to valid MoveAction
+        directive = compiler.compile_call(
+            "act",
+            {"arm": {"position": [0.46, 0.05, 0.22], "gripper": 0.0}},
+            spec,
+            state_version=0,
+        )
+        assert isinstance(directive.action, MoveAction)
+        wp = directive.action.arms["arm"].waypoints[0]
+        assert wp.pose is not None
+        assert wp.pose.position == pytest.approx((0.46, 0.05, 0.22))
+        assert wp.gripper == pytest.approx(0.0)
+        validate_robot_action(directive.action, spec)
+
+
+def test_robolab_agent_eef_sota_flange_conversion_bounds_and_chunk_execution() -> None:
+    spec, obs = _make_robolab_droid_spec_and_obs()
+    harness = load_harness(HARNESSES_DIR / "robolab_agent_eef" / "harness.yaml")
+    baseline = load_harness(
+        HARNESSES_DIR / "robolab_agent_eef" / "presets" / "baseline.yaml"
+    )
+    assert harness.name == "robolab_agent_eef"
+    assert baseline.name == "robolab_agent_eef_baseline"
+
+    check_compatibility(harness.requirements(), spec)
+    check_compatibility(baseline.requirements(), spec)
+
+    sota_prompt = harness.render_system_prompt(spec)
+    assert "GRIPPER GEOMETRY" in sota_prompt
+    assert "CAMERA CALIBRATION AND TILT" in sota_prompt
+    assert "execute_eef_target" in sota_prompt
+
+    base_prompt = baseline.render_system_prompt(spec)
+    assert "GRIPPER GEOMETRY" not in base_prompt
+    assert "CAMERA CALIBRATION AND TILT" not in base_prompt
+
+    schemas = harness.tool_schemas(spec)
+    assert [s["function"]["name"] for s in schemas] == ["execute_eef_target"]
+    params = schemas[0]["function"]["parameters"]
+    assert set(params["required"]) == {"target", "steps", "reason"}
+
+    formatted = harness.format_observation(obs, spec, turn_index=0)
+    image_order = [p.camera_name for p in formatted.parts if isinstance(p, ImagePart)]
+    assert image_order == [
+        "over_shoulder_left_camera",
+        "over_shoulder_right_camera",
+        "wrist_cam",
+    ]
+    payload_text = next(p.text for p in formatted.parts if isinstance(p, TextPart))
+    payload = json.loads(payload_text)["policy"]
+    assert payload["style"] == "agent-eef"
+    assert payload["prompt_family"] == "gripper_camera_geometry_prompt"
+    # Verify exact flange inversion back to base_link (0.45, 0.05, 0.35)
+    eff = payload["measured_state"]["effectors"]["arm"]
+    assert eff["position_m"] == pytest.approx([0.45, 0.05, 0.35], abs=1e-5)
+    assert eff["gripper"] == "open"
+    geo = payload["measured_state"]["geometry_state"]
+    assert geo["ee_pos"] == pytest.approx([0.45, 0.05, 0.35], abs=1e-5)
+    assert geo["gripper_pos"] == pytest.approx([0.0], abs=1e-5)
+
+    # Valid bounded target (+0.03 m along +X, close gripper, hold 4 steps) -> ChunkAction
+    directive = harness.compile_call(
+        "execute_eef_target",
+        {
+            "target": {
+                "position": [0.48, 0.05, 0.35],
+                "quaternion_wxyz": geo["ee_quat"],
+                "gripper_closed": True,
+            },
+            "steps": 4,
+            "reason": "Move 3 cm forward over banana and close gripper.",
+        },
+        spec,
+        state_version=0,
+    )
+    assert isinstance(directive.action, ChunkAction)
+    assert directive.action.space == "eef_pose"
+    assert directive.action.settle_at_end is False
+    track = directive.action.arms["arm"]
+    assert len(track.steps) == 4
+    assert track.grippers == [0.0, 0.0, 0.0, 0.0]
+    # Target grasp_site must be shifted by exactly +0.03 m along +X from initial grasp_site
+    init_grasp = obs.devices["arm"].grasp_site_pose.position
+    assert track.steps[0][:3] == pytest.approx(
+        [init_grasp[0] + 0.03, init_grasp[1], init_grasp[2]], abs=1e-5
+    )
+    validate_robot_action(directive.action, spec)
+
+    # Turn 1 observation after executing 4 steps should omit goal, report interval_observation_count=4,
+    # and include official Post-chunk measured tracking feedback.
+    obs_turn1 = obs.model_copy(
+        update={
+            "observation_id": "obs_robolab_1",
+            "state_version": 1,
+            "native_steps": 4,
+            "remaining_steps": 746,
+        }
+    )
+    receipt_turn1 = ExecutionReceipt(
+        request_id=directive.action.request_id,
+        accepted=True,
+        status="reached",
+        executed_native_steps=4,
+        acknowledged_samples=4,
+        observation=obs_turn1,
+    )
+    fmt1 = harness.format_observation(
+        obs_turn1, spec, receipt=receipt_turn1, turn_index=1
+    )
+    p1 = json.loads(next(p.text for p in fmt1.parts if isinstance(p, TextPart)))[
+        "policy"
+    ]
+    assert "goal" not in p1
+    assert p1["input"]["interval_observation_count"] == 4
+    assert p1["input"]["control_steps"] == [4]
+    assert "Post-chunk measured tracking:" in p1["feedback"]
+    tracking_json = json.loads(
+        p1["feedback"].split("Post-chunk measured tracking: ", 1)[1]
+    )
+    assert tracking_json["arm"]["translation_error_m"] == pytest.approx(0.03, abs=1e-5)
+    assert tracking_json["arm"]["rotation_error_rad"] == pytest.approx(0.0, abs=1e-5)
+    assert tracking_json["arm"]["measured_gripper_closed"] is False
+    assert tracking_json["arm"]["commanded_gripper_closed"] is True
+
+    # Out-of-bounds translation (> 0.05 m) and invalid steps must raise ValueError
+    with pytest.raises(ValueError, match="exceeds 0.05 m"):
+        harness.compile_call(
+            "execute_eef_target",
+            {
+                "target": {
+                    "position": [0.60, 0.05, 0.35],
+                    "quaternion_wxyz": geo["ee_quat"],
+                    "gripper_closed": False,
+                },
+                "steps": 2,
+                "reason": "Too far.",
+            },
+            spec,
+            state_version=0,
+        )
+    with pytest.raises(ValueError, match="steps must be an integer"):
+        harness.compile_call(
+            "execute_eef_target",
+            {
+                "target": {
+                    "position": [0.46, 0.05, 0.35],
+                    "quaternion_wxyz": geo["ee_quat"],
+                    "gripper_closed": False,
+                },
+                "steps": 6,
+                "reason": "Too many steps.",
+            },
+            spec,
+            state_version=0,
+        )
+
+    # Cross-embodiment fallback on dual-arm RoboDojo (move-only eef_pose, baseline prompt)
+    dojo_spec, dojo_obs = _make_robodojo_dual_arm_spec_and_obs()
+    check_compatibility(harness.requirements(), dojo_spec)
+    assert "GRIPPER GEOMETRY" not in harness.render_system_prompt(dojo_spec)
+    dojo_schemas = harness.tool_schemas(dojo_spec)
+    assert set(dojo_schemas[0]["function"]["parameters"]["required"]) == {
+        "targets",
+        "steps",
+        "reason",
+    }
+    harness.format_observation(dojo_obs, dojo_spec, turn_index=0)
+    lp = dojo_obs.devices["left_arm"].grasp_site_pose
+    rp = dojo_obs.devices["right_arm"].grasp_site_pose
+    dojo_dir = harness.compile_call(
+        "execute_eef_target",
+        {
+            "targets": {
+                "left_arm": {
+                    "position": [lp.position[0] + 0.02, lp.position[1], lp.position[2]],
+                    "quaternion_wxyz": list(lp.quaternion),
+                    "gripper_closed": False,
+                },
+                "right_arm": {
+                    "position": list(rp.position),
+                    "quaternion_wxyz": list(rp.quaternion),
+                    "gripper_closed": True,
+                },
+            },
+            "steps": 3,
+            "reason": "Advance left arm 2 cm.",
+        },
+        dojo_spec,
+        state_version=0,
+    )
+    assert isinstance(dojo_dir.action, MoveAction)
+    assert dojo_dir.action.guard.max_control_steps == 3
+    validate_robot_action(dojo_dir.action, dojo_spec)

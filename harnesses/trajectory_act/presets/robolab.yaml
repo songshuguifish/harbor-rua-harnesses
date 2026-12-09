@@ -1,0 +1,28 @@
+extends: ../harness.yaml
+name: trajectory_act_robolab
+version: "0.2.0"
+description: >
+  NVIDIA RoboLab (DROID Franka Panda + Robotiq 2F-85) single-arm Trajectory-Act preset:
+  extends the universal Trajectory-Act harness with min_arms=1/max_arms=1, explicit
+  DROID 3-camera ordering/labels, fixed-world-frame direction & auto-termination notes,
+  and default 100-step motion budget.
+
+requirements:
+  min_arms: 1
+  max_arms: 1
+
+observation:
+  camera_order:
+    - over_shoulder_left_camera
+    - over_shoulder_right_camera
+    - wrist_cam
+
+sampling:
+  format_error_template: "Action rejected; arm did not move. Error: {error}"
+
+metadata:
+  embodiment_preset: robolab
+  camera_labels:
+    over_shoulder_left_camera: "Left shoulder camera (over_shoulder_left_camera)"
+    over_shoulder_right_camera: "Right shoulder camera (over_shoulder_right_camera)"
+    wrist_cam: "Wrist camera (wrist_cam)"

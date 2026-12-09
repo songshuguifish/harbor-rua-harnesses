@@ -1,0 +1,39 @@
+schema_version: rua-harness.v1
+name: robolab_agent_eef
+version: "0.1.0"
+description: >
+  Official NVIDIA RoboLab Astranomy SOTA direct-robot-control harness (Agent-EEF with
+  gripper_camera_geometry_prompt). Emits one complete absolute EEF target held for
+  1-5 control steps at 15 Hz via execute_eef_target, with Robotiq base_link flange
+  geometry, nominal DROID camera calibration, bounded step validation (0.05 m / 0.35 rad),
+  and persistent multi-turn conversation history.
+
+response_mode: tool_calls
+plugin: ./plugin.py:RobolabAgentEEFHarness
+
+requirements:
+  required_actions: [move]
+  required_move_spaces: [eef_pose]
+  min_arms: 1
+
+observation:
+  camera_order:
+    - over_shoulder_left_camera
+    - over_shoulder_right_camera
+    - wrist_cam
+
+sampling:
+  parallel_tool_calls: false
+  preserve_reasoning_in_history: false
+  max_consecutive_format_errors: 20
+  format_error_template: "Action rejected; simulator was not stepped. Error: {error}"
+
+metadata:
+  prompt_family: gripper_camera_geometry_prompt
+  control_hz: 15.0
+  max_target_steps: 5
+  max_translation_m: 0.05
+  max_rotation_rad: 0.35
+  image_size: 640
+  jpeg_quality: 85
+  check_workspace_bounds: false

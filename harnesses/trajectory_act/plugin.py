@@ -76,6 +76,20 @@ _LIBERO_DIRECTION_HEADER = (
     "Image directions refer to the specified image view, not the fixed-frame directions."
 )
 
+_ROBOLAB_DIRECTION_HEADER = (
+    "In the robot's fixed world frame: forward=+X (away from the robot base across the tabletop), "
+    "backward=-X, left=+Y, right=-Y, up=+Z, down=-Z.\n"
+    "The frame does not rotate with the cameras. Clockwise is viewed from above (+Z).\n"
+    "Image directions refer to the specified image view, not the fixed-frame directions."
+)
+
+_ROBOLAB_ENVIRONMENT_NOTES = (
+    "- over_shoulder_left_camera: fixed external camera over the robot's left shoulder looking across the tabletop.\n"
+    "- over_shoulder_right_camera: fixed external camera over the robot's right shoulder looking across the tabletop.\n"
+    "- wrist_cam: camera mounted on the Robotiq 2F-85 gripper looking slightly forward and along the approach axis.\n"
+    "- the episode ends automatically as soon as the task goal is satisfied."
+)
+
 _GENERIC_DIRECTION_HEADER = (
     "The fixed world frame does not rotate with the cameras. Clockwise is viewed from above (+Z).\n"
     "Image directions refer to the specified image view, not the fixed-frame directions."
@@ -571,6 +585,7 @@ class TrajectoryActHarness:
         preset = str(self._metadata.get("embodiment_preset") or "").strip().lower()
         is_robodojo = preset == "robodojo" or self._is_robodojo_dual_arm(spec, arm_map)
         is_libero = preset == "libero" or spec.integration == "libero"
+        is_robolab = preset == "robolab" or spec.integration == "robolab"
 
         cam_entries = self._resolve_camera_entries(
             [c.name for c in spec.cameras],
@@ -594,6 +609,19 @@ class TrajectoryActHarness:
         elif is_libero:
             notes = env_prompt or _LIBERO_ENVIRONMENT_NOTES
             direction_section = f"{_LIBERO_DIRECTION_HEADER}\n{notes}"
+            completion_section = (
+                "Call finished() with no arguments when the observations support "
+                "achievement of the goal.\n"
+                "The episode ends automatically as soon as the task goal is satisfied; "
+                "avoid calling finished() prematurely while observations keep coming."
+            )
+        elif is_robolab:
+            notes = (
+                f"{env_prompt}\n{_ROBOLAB_ENVIRONMENT_NOTES}"
+                if env_prompt and "over_shoulder_left_camera" not in env_prompt
+                else (env_prompt or _ROBOLAB_ENVIRONMENT_NOTES)
+            )
+            direction_section = f"{_ROBOLAB_DIRECTION_HEADER}\n{notes}"
             completion_section = (
                 "Call finished() with no arguments when the observations support "
                 "achievement of the goal.\n"

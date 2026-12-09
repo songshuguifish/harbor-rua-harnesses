@@ -1,0 +1,14 @@
+extends: ../harness.yaml
+name: robolab_agent_eef_baseline
+version: "0.1.0"
+description: >
+  Geometry-free, embodiment-agnostic Agent-EEF baseline preset (omits DROID gripper
+  linkage and camera calibration prompt blocks; works across single-arm and dual-arm
+  RUA embodiments).
+
+observation:
+  camera_order: null
+
+metadata:
+  prompt_family: baseline
+  check_workspace_bounds: false

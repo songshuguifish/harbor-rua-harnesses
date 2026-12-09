@@ -10,7 +10,7 @@ Standalone, paper-faithful **Harbor RUA (`robot-1`)** harness catalog — cleanl
 | **Environment / Embodiment** | Simulator adapter (`EmbodimentSpec`) | O(benchmarks) | Devices, cameras, workspace bounds, calibration, and optional pure physical `metadata["environment_prompt"]` |
 | **Harness** | **This repository** | O(methods) | Model-facing tool surface / JSON protocol, observation encoding, orientation representation, history policy, runtime deps, and paper prompt |
 
-Because each harness dynamically adapts to `obs.devices`, `spec.arm_names()`, `$arm_names`, `{embodiment_prompt}`, `{robot_api_md}`, and opt-in `{environment_prompt}`, a single harness works across **both single-arm (LIBERO, MockArm) and dual-arm (RoboDojo, RoboLab)** embodiments without per-task branching.
+Because each harness dynamically adapts to `obs.devices`, `spec.arm_names()`, `$arm_names`, `{embodiment_prompt}`, `{robot_api_md}`, and opt-in `{environment_prompt}`, a single harness works across **both single-arm (LIBERO, RoboLab, MockArm) and dual-arm (RoboDojo)** embodiments without per-task branching.
 
 When benchmark presets or per-task tweaks are needed, harnesses compose cleanly via:
 - **Static composition (`extends`)**: inherit from a base harness and layer reusable `mixins/` (`system_prompt_append`, tool additions/overrides, `remove_tools`, `runtime` union).
@@ -30,13 +30,14 @@ When benchmark presets or per-task tweaks are needed, harnesses compose cleanly 
 | **Direct EEF** | `harnesses/direct_eef/harness.yaml` | Open-RUA pose + B-spline + gripper | `tool_calls` | Yes | Yes | None |
 | **Stitched Multi-View** | `harnesses/stitched_multiview/harness.yaml` | User visual & context hooks | `tool_calls` | Yes | Yes | None |
 | **Trajectory-Act** | `harnesses/trajectory_act/harness.yaml` | Full-history isomorphic `act`/`finished` | `tool_calls` | Yes | Yes | Optional `pillow` (JPEG) |
+| **RoboLab Agent-EEF** | `harnesses/robolab_agent_eef/harness.yaml` | NVIDIA Astranomy SOTA (`execute_eef_target`, 1–5 step hold + DROID geometry) | `tool_calls` | Yes | Yes | Optional `pillow` (JPEG) |
 
 ### Reusable Mixins (`mixins/`)
 
 - `mixins/python_scratchpad.yaml` — Adds a persistent `run_python` scratchpad tool (+ `numpy`/`pillow` runtime check) to any tool-calling harness.
 - `mixins/stitched_multiview.yaml` — Layers horizontal camera stitching + Turn-0/latest image retention hooks onto any harness.
 
-> Paper-exact benchmark presets live under `harnesses/pear/presets/` and `harnesses/trajectory_act/presets/` (`libero.yaml`, `robodojo.yaml`) using `extends: ../harness.yaml`.
+> Paper-exact benchmark presets live under `harnesses/pear/presets/`, `harnesses/trajectory_act/presets/` (`libero.yaml`, `robodojo.yaml`, `robolab.yaml`), and `harnesses/robolab_agent_eef/presets/` (`baseline.yaml`) using `extends: ../harness.yaml`.
 
 ## Usage with Harbor (`robot-1`)
 

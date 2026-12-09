@@ -40,8 +40,10 @@ Faithful Harbor RUA (`robot-1`) port of **NVIDIA SRL's Astranomy SOTA direct-rob
 job_name: robolab-agent-eef-eval
 n_attempts: 1
 n_concurrent_trials: 5
-tasks:
-  - path: /opt/harbor/tasks/robot-1-eval
+datasets:
+  # Pre-synced RoboLab-120 suite on Prod & Staging CFS (120 tasks; displays real task names in Harbor UI)
+  - path: /data/files/_tasks/robolab-120
+    # task_names: ["banana-in-bowl-ep00", "rubiks-cube-ep00"]
 environment:
   type: tione
   override_cpus: 4
@@ -51,24 +53,22 @@ environment:
     resource_group_id: rsg-ps4kmrdf
     gpu_type: HCC-N50p-72G
     gpu_hundredths: 20
-    max_runtime_sec: 2700
+    max_runtime_sec: 16200
 agents:
   - name: robot-1
     model_name: openai/gpt-6-astra
     base_url: https://llm-gateway.pokebot.tech/v1
-    override_timeout_sec: 2400
+    override_timeout_sec: 14400
     env:
       OPENAI_API_KEY: "${OPENAI_API_KEY}"
     kwargs:
-      task: BananaInBowlTask   # e.g. RubiksCubeTask, BowlStackingLeftOnRightTask, ButterAboveRaisinTask, MarkerInMugTask
-      seed: 0
       execution_mode: container
       adapter_kwargs:
         action_mode: bounded_dls_ik
       base_url: https://llm-gateway.pokebot.tech/v1
       use_previous_response_id: false
       reasoning_effort: medium
-      reset_timeout_sec: 300
+      reset_timeout_sec: 600
       max_turns: 150
       harness: harnesses/robolab_agent_eef/harness.yaml
 ```

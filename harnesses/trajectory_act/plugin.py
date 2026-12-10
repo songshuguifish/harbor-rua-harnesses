@@ -114,7 +114,7 @@ Return exactly one act or finished tool call, with no additional text.
 
 ### Context
 The first user message contains the goal and initial {camera_summary} images and measured state.
-Each tool response contains these images and measured state after the preceding action.
+{image_resolution_section}Each tool response contains these images and measured state after the preceding action.
 Rejected actions include an error explaining why {rejection_subject}; use it to correct the next action.
 Earlier assistant messages record past actions.
 Use the observations to check effects; an earlier action does not prove success.
@@ -286,11 +286,38 @@ def quat_to_extrinsic_xyz_over_pi(q: QuatWXYZ) -> tuple[float, float, float]:
     return (out[0], out[1], out[2])
 
 
+def _compute_effective_image_size(
+    width: int | None,
+    height: int | None,
+    max_image_dim: int | None,
+) -> tuple[int, int] | None:
+    """Compute effective (width, height) after optional aspect-preserving thumbnail resize."""
+    if width is None or height is None or int(width) <= 0 or int(height) <= 0:
+        return None
+    w, h = int(width), int(height)
+    if max_image_dim is None or max(w, h) <= max_image_dim:
+        return (w, h)
+    scale = max_image_dim / max(w, h)
+    out_w = max(1, min(max_image_dim, round(w * scale)))
+    out_h = max(1, min(max_image_dim, round(h * scale)))
+    return (out_w, out_h)
+
+
+def _append_resolution_to_label(label: str, size: tuple[int, int] | None) -> str:
+    """Attach pixel resolution ``WxH`` cleanly to a camera label."""
+    if size is None or size[0] <= 0 or size[1] <= 0:
+        return label
+    res = f"{size[0]}x{size[1]}"
+    if label.endswith(")") and "(" in label:
+        return f"{label[:-1]}, {res})"
+    return f"{label} ({res})"
+
+
 def _encode_jpeg_if_available(
     raw_bytes: bytes,
     *,
     max_image_dim: int | None = None,
-) -> tuple[bytes, str] | None:
+) -> tuple[bytes, str, tuple[int, int]] | None:
     """Convert raw image bytes to JPEG (with optional aspect-preserving resize) when Pillow is installed."""
     try:
         pil_image: Any = importlib.import_module("PIL.Image")
@@ -301,9 +328,10 @@ def _encode_jpeg_if_available(
         if max_image_dim is not None and max_image_dim > 0:
             resampling = getattr(pil_image, "Resampling", pil_image)
             rgb.thumbnail((int(max_image_dim), int(max_image_dim)), resampling.BILINEAR)
+        out_size = (int(rgb.width), int(rgb.height))
         buf = io.BytesIO()
         rgb.save(buf, format="JPEG", quality=_JPEG_QUALITY)
-        return buf.getvalue(), "image/jpeg"
+        return buf.getvalue(), "image/jpeg", out_size
 
 
 def _act_target_error(allowed_arms: Sequence[str]) -> str:
@@ -601,6 +629,26 @@ class TrajectoryActHarness:
             spec,
         )
         camera_summary = _summarize_camera_labels([label for _, label in cam_entries])
+        max_image_dim = self._resolve_max_image_dim()
+        image_resolution_section = ""
+        if self._include_image_resolution():
+            spec_cam_by_name = {c.name: c for c in spec.cameras}
+            res_entries: list[str] = []
+            for cam_name, label in cam_entries:
+                cam_spec = spec_cam_by_name.get(cam_name)
+                if cam_spec is None:
+                    continue
+                eff_size = _compute_effective_image_size(
+                    cam_spec.width, cam_spec.height, max_image_dim
+                )
+                if eff_size is not None:
+                    res_entries.append(f"{label} {eff_size[0]}x{eff_size[1]}")
+            if res_entries:
+                image_resolution_section = (
+                    "Camera image resolutions (width x height, pixels): "
+                    + ", ".join(res_entries)
+                    + ".\n"
+                )
 
         env_prompt_raw = spec.metadata.get("environment_prompt")
         env_prompt = (
@@ -687,6 +735,7 @@ class TrajectoryActHarness:
             self._system_prompt,
             {
                 "camera_summary": camera_summary,
+                "image_resolution_section": image_resolution_section,
                 "rejection_subject": self._rejection_subject(len(aliases)),
                 "completion_section": completion_section,
                 "state_arm_description": state_arm_description,
@@ -695,6 +744,19 @@ class TrajectoryActHarness:
                 "environment_prompt": env_prompt,
             },
         )
+
+    def _resolve_max_image_dim(self) -> int | None:
+        raw_max_dim = self._metadata.get("max_image_dim")
+        if raw_max_dim is None:
+            return None
+        max_image_dim = int(raw_max_dim)
+        if max_image_dim <= 0:
+            raise ValueError(f"max_image_dim must be positive, got {raw_max_dim!r}")
+        return max_image_dim
+
+    def _include_image_resolution(self) -> bool:
+        val = self._metadata.get("include_image_resolution", True)
+        return bool(val)
 
     def tool_schemas(self, spec: EmbodimentSpec) -> list[dict[str, Any]]:
         arm_map = self._resolve_arm_map(spec.arm_names())
@@ -728,17 +790,13 @@ class TrajectoryActHarness:
                 goal = (instruction or "").strip()
             parts.append(TextPart(text=f"### Goal\n{goal}\n\n"))
 
-        raw_max_dim = self._metadata.get("max_image_dim")
-        max_image_dim: int | None = None
-        if raw_max_dim is not None:
-            max_image_dim = int(raw_max_dim)
-            if max_image_dim <= 0:
-                raise ValueError(f"max_image_dim must be positive, got {raw_max_dim!r}")
+        max_image_dim = self._resolve_max_image_dim()
+        include_res = self._include_image_resolution()
+        spec_cam_by_name = {c.name: c for c in spec.cameras}
 
         raw_images = camera_images or {}
         cam_entries = self._resolve_camera_entries(list(obs.cameras.keys()), spec)
         for cam_name, label in cam_entries:
-            parts.append(TextPart(text=f"{label}: "))
             cam_bytes = raw_images.get(cam_name)
             encoded = (
                 _encode_jpeg_if_available(cam_bytes, max_image_dim=max_image_dim)
@@ -746,7 +804,13 @@ class TrajectoryActHarness:
                 else None
             )
             if encoded is not None:
-                jpeg_bytes, mime = encoded
+                jpeg_bytes, mime, sent_size = encoded
+                display_label = (
+                    _append_resolution_to_label(label, sent_size)
+                    if include_res
+                    else label
+                )
+                parts.append(TextPart(text=f"{display_label}: "))
                 parts.append(
                     ImagePart(
                         data=jpeg_bytes,
@@ -755,9 +819,22 @@ class TrajectoryActHarness:
                     )
                 )
             else:
+                obs_cam = obs.cameras[cam_name]
+                spec_cam = spec_cam_by_name.get(cam_name)
+                fallback_w = obs_cam.width or (spec_cam.width if spec_cam else None)
+                fallback_h = obs_cam.height or (spec_cam.height if spec_cam else None)
+                fallback_size = _compute_effective_image_size(
+                    fallback_w, fallback_h, max_image_dim
+                )
+                display_label = (
+                    _append_resolution_to_label(label, fallback_size)
+                    if include_res
+                    else label
+                )
+                parts.append(TextPart(text=f"{display_label}: "))
                 parts.append(
                     ImagePart(
-                        path=obs.cameras[cam_name].image_path,
+                        path=obs_cam.image_path,
                         camera_name=cam_name,
                     )
                 )

@@ -8,11 +8,24 @@ Full-history, embodiment-agnostic `trajectory_act` harness supporting both **dua
   - Targets use absolute world-frame grasp-center `position` in meters, extrinsic XYZ `orientation` divided by $\pi$, and normalized `gripper` in `[0, 1]`.
 - **Observation**:
   - Turn-0 `### Goal` header + ordered camera images (JPEG encoded when Pillow is installed, PNG fallback otherwise) + compact 3-decimal `State` JSON keyed identically to the `act` arm keys (`{"left":...,"right":...}` or `{"arm":...}`).
-  - RoboDojo keeps the exact 3-camera order/labels (`Head camera: `, `Left wrist camera: `, `Right wrist camera: `) and X5 URDF TCP offset (`0.1501 m`).
-  - LIBERO automatically orders overhead before wrist (`Overhead camera (agentview): `, `Wrist camera (robot0_eye_in_hand): `) and uses the adapter's `grasp_site_pose` directly.
+  - By default (`metadata.include_image_resolution: true`), both the system prompt (`### Context`) and every per-camera label explicitly declare the actual sent pixel resolution `WxH` (e.g., `Head camera (640x480): `, `Overhead camera (agentview, 512x512): `, `Left shoulder camera (over_shoulder_left_camera, 640x360): `). Set `metadata.include_image_resolution: false` to omit resolution annotations.
+  - RoboDojo keeps the exact 3-camera order/labels (`Head camera`, `Left wrist camera`, `Right wrist camera`) and X5 URDF TCP offset (`0.1501 m`).
+  - LIBERO automatically orders overhead before wrist (`Overhead camera (agentview)`, `Wrist camera (robot0_eye_in_hand)`) and uses the adapter's `grasp_site_pose` directly.
 - **History**: Keeps all observation images across the episode (no pruning).
 - **Partial Updates & Error Recovery**: Omitted `position`/`orientation` holds the action-start TCP value; omitted `gripper` retains the previous gripper command. Invalid JSON, bad targets, multi-tool calls, or unknown tool names raise `ValueError` so `robot-1` feeds back the rejection reason and retries within `sampling.max_consecutive_format_errors` (configured to `20`).
 - **Step Budget**: Matches PEAR (`config.metadata.max_control_steps` -> `spec.metadata.pear_max_control_steps` -> default `100`, i.e., `100` on LIBERO and `250` on RoboDojo).
+
+## Image Resolution & CoT Alignment
+
+When onboarding a new benchmark or collecting trajectories for CoT / reasoning distillation, always verify the **effective resolution sent to the model**: strong VLMs infer pixel coordinates `(u, v)` and principal points `(W/2, H/2)` inside `reasoning_content`, so downstream CoT training must match the resolution used during collection (or condition on the explicit `WxH` declared in the system prompt and camera labels).
+
+| Embodiment / Preset | Native Render Resolution | `max_image_dim` | Sent to Model (`WxH`) | Notes |
+| :--- | :---: | :---: | :---: | :--- |
+| `presets/libero.yaml` | `256×256` / `512×512` | unset (native) | native (`256x256` / `512x512`) | 2 cameras; `thumbnail` never upscales |
+| `presets/robodojo.yaml` | `640×480` / `512×512` | unset (native) | native (`640x480` / `512x512`) | 3 cameras |
+| `presets/robolab.yaml` | `1280×720` | **`640`** | **`640x360`** | 3 cameras; matches official Astranomy 640px JPEG (~58% fewer image tokens than raw 720p) |
+
+> For any new high-resolution simulator (720p/1080p+), explicitly set `metadata.max_image_dim` in its preset (e.g., `640`) to match your target student vision resolution and avoid silent quadratic token blowup.
 
 ## Presets
 

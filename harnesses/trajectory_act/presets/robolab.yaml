@@ -1,6 +1,6 @@
 extends: ../harness.yaml
 name: trajectory_act_robolab
-version: "0.3.1"
+version: "0.4.0"
 description: >
   NVIDIA RoboLab (DROID Franka Panda + Robotiq 2F-85) single-arm Trajectory-Act preset:
   extends the universal Trajectory-Act harness with min_arms=1/max_arms=1, explicit

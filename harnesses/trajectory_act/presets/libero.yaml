@@ -1,6 +1,6 @@
 extends: ../harness.yaml
 name: trajectory_act_libero
-version: "0.2.1"
+version: "0.3.0"
 description: >
   LIBERO single-arm Trajectory-Act preset: extends the universal Trajectory-Act
   harness with min_arms=1/max_arms=1, isomorphic arm targets, LIBERO fixed-world-frame

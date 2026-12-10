@@ -1,6 +1,6 @@
 schema_version: rua-harness.v1
 name: trajectory_act
-version: "0.2.1"
+version: "0.3.0"
 description: >
   Embodiment-agnostic Trajectory-Act harness (full image history, dynamic camera
   observations with fixed-world-frame XYZ/pi State JSON, and isomorphic act/finished
@@ -29,7 +29,7 @@ system_prompt: |-
 
   ### Context
   The first user message contains the goal and initial {camera_summary} images and measured state.
-  Each tool response contains these images and measured state after the preceding action.
+  {image_resolution_section}Each tool response contains these images and measured state after the preceding action.
   Rejected actions include an error explaining why {rejection_subject}; use it to correct the next action.
   Earlier assistant messages record past actions.
   Use the observations to check effects; an earlier action does not prove success.

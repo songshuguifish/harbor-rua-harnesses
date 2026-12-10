@@ -531,8 +531,13 @@ def test_trajectory_act_robodojo_protocol_partial_hold_and_rejections() -> None:
     assert "RoboDojo" not in sys_prompt
     assert "### Motion Guidance" in sys_prompt
     assert sys_prompt == traj.__class__().render_system_prompt(dojo_spec)
-    # Exact parity with legacy RoboDojo dual-arm prompt.
+    # Exact parity with RoboDojo dual-arm prompt + explicit camera resolutions.
     assert "initial head, left wrist and right wrist images" in sys_prompt
+    assert (
+        "Camera image resolutions (width x height, pixels): "
+        "Head camera 512x512, Left wrist camera 512x512, Right wrist camera 512x512."
+        in sys_prompt
+    )
     assert "forward=+Y, backward=-Y, left=-X, right=+X, up=+Z, down=-Z." in sys_prompt
     assert "At zero orientation the tool's outward axis points along +X." in sys_prompt
 
@@ -617,9 +622,9 @@ def test_trajectory_act_robodojo_protocol_partial_hold_and_rejections() -> None:
     )
     text_parts0 = [p.text for p in fmt0.parts if isinstance(p, TextPart)]
     assert text_parts0[1:4] == [
-        "Head camera: ",
-        "Left wrist camera: ",
-        "Right wrist camera: ",
+        "Head camera (512x512): ",
+        "Left wrist camera (512x512): ",
+        "Right wrist camera (512x512): ",
     ]
     assert text_parts0[-1].startswith("\nState: {")
     parsed_state = json.loads(text_parts0[-1].removeprefix("\nState: "))
@@ -637,7 +642,7 @@ def test_trajectory_act_robodojo_protocol_partial_hold_and_rejections() -> None:
     )
     assert isinstance(fmt1, FormattedObservation)
     assert isinstance(fmt1.parts[0], TextPart)
-    assert fmt1.parts[0].text == "Head camera: "
+    assert fmt1.parts[0].text == "Head camera (512x512): "
 
     # Partial pose hold: left position-only holds orientation; right gripper-only holds pose
     # Note: RoboDojo adapter uses 0.155 m tool offset while trajectory_act uses 0.1501 m URDF center,
@@ -934,8 +939,8 @@ def test_trajectory_act_libero_single_arm_and_presets() -> None:
         img_parts0 = [p for p in fmt0.parts if isinstance(p, ImagePart)]
         assert text_parts0[0].startswith("### Goal\npick up the black bowl")
         assert text_parts0[1:3] == [
-            "Overhead camera (agentview): ",
-            "Wrist camera (robot0_eye_in_hand): ",
+            "Overhead camera (agentview, 512x512): ",
+            "Wrist camera (robot0_eye_in_hand, 512x512): ",
         ]
         assert [p.camera_name for p in img_parts0] == [
             "agentview",
@@ -951,7 +956,7 @@ def test_trajectory_act_libero_single_arm_and_presets() -> None:
         fmt1 = compiler.format_observation(libero_obs, libero_spec, turn_index=1)
         assert isinstance(fmt1, FormattedObservation)
         assert isinstance(fmt1.parts[0], TextPart)
-        assert fmt1.parts[0].text == "Overhead camera (agentview): "
+        assert fmt1.parts[0].text == "Overhead camera (agentview, 512x512): "
 
         # Partial pose hold: position-only keeps current orientation and exact target position
         invs = compiler.parse_response(
@@ -1320,6 +1325,42 @@ def test_trajectory_act_robolab_single_arm_and_preset() -> None:
         assert wp.gripper == pytest.approx(0.0)
         validate_robot_action(directive.action, spec)
 
+    # Explicit WxH resolution in system prompt & per-camera labels reflects max_image_dim
+    assert (
+        "Camera image resolutions (width x height, pixels): "
+        "Left shoulder camera (over_shoulder_left_camera) 640x360, "
+        "Right shoulder camera (over_shoulder_right_camera) 640x360, "
+        "Wrist camera (wrist_cam) 640x360." in preset.render_system_prompt(spec)
+    )
+    assert "1280x720" in universal.render_system_prompt(spec)
+    preset_fmt0 = preset.format_observation(obs, spec, turn_index=0)
+    preset_texts0 = [p.text for p in preset_fmt0.parts if isinstance(p, TextPart)]
+    assert preset_texts0[1:4] == [
+        "Left shoulder camera (over_shoulder_left_camera, 640x360): ",
+        "Right shoulder camera (over_shoulder_right_camera, 640x360): ",
+        "Wrist camera (wrist_cam, 640x360): ",
+    ]
+    # Opt-out via include_image_resolution=False omits resolution cleanly
+    no_res = load_harness(
+        {
+            "extends": str(
+                HARNESSES_DIR / "trajectory_act" / "presets" / "robolab.yaml"
+            ),
+            "metadata": {"include_image_resolution": False},
+        }
+    )
+    assert "Camera image resolutions" not in no_res.render_system_prompt(spec)
+    no_res_texts = [
+        p.text
+        for p in no_res.format_observation(obs, spec, turn_index=1).parts
+        if isinstance(p, TextPart)
+    ]
+    assert no_res_texts[:3] == [
+        "Left shoulder camera (over_shoulder_left_camera): ",
+        "Right shoulder camera (over_shoulder_right_camera): ",
+        "Wrist camera (wrist_cam): ",
+    ]
+
     # Preset-specific tuning: cap=35, rot_tol_rad=0.15, 6-step gripper DeviceAction, and short-move note
     move_dir = preset.compile_call(
         "act", {"arm": {"position": [0.46, 0.05, 0.22]}}, spec, state_version=0
@@ -1546,6 +1587,12 @@ def test_trajectory_act_robolab_resizes_1280x720_to_640x360() -> None:
     fmt_robolab = robolab_h.format_observation(
         obs, spec, camera_images=cam_images, turn_index=0
     )
+    robolab_texts = [p.text for p in fmt_robolab.parts if isinstance(p, TextPart)]
+    assert robolab_texts[1:4] == [
+        "Left shoulder camera (over_shoulder_left_camera, 640x360): ",
+        "Right shoulder camera (over_shoulder_right_camera, 640x360): ",
+        "Wrist camera (wrist_cam, 640x360): ",
+    ]
     img_parts = [p for p in fmt_robolab.parts if isinstance(p, ImagePart)]
     assert len(img_parts) == 3
     for p in img_parts:
@@ -1558,6 +1605,8 @@ def test_trajectory_act_robolab_resizes_1280x720_to_640x360() -> None:
     fmt_base = base_h.format_observation(
         obs, spec, camera_images=cam_images, turn_index=0
     )
+    base_texts = [p.text for p in fmt_base.parts if isinstance(p, TextPart)]
+    assert all("1280x720" in t for t in base_texts[1:4])
     base_parts = [p for p in fmt_base.parts if isinstance(p, ImagePart)]
     assert len(base_parts) == 3
     for p in base_parts:

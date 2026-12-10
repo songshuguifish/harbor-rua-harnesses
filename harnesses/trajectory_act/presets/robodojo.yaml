@@ -1,6 +1,6 @@
 extends: ../harness.yaml
 name: trajectory_act_robodojo
-version: "0.2.1"
+version: "0.3.0"
 description: >
   RoboDojo dual-arm Trajectory-Act preset: extends the universal Trajectory-Act
   harness with min_arms=2/max_arms=2 and exact RoboDojo dual-arm rejection phrasing

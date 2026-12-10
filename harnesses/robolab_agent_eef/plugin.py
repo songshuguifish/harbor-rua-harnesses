@@ -403,7 +403,7 @@ class RobolabAgentEEFHarness:
     def __init__(self, config: HarnessConfig | None = None) -> None:
         self._config = config
         self.name: str = config.name if config is not None else "robolab_agent_eef"
-        self.version: str = config.version if config is not None else "0.1.0"
+        self.version: str = config.version if config is not None else "0.1.1"
         self.response_mode: Literal["tool_calls", "json_block", "text"] = "tool_calls"
         self.max_image_turns: int | None = (
             config.context.max_image_turns if config is not None else None
@@ -413,7 +413,7 @@ class RobolabAgentEEFHarness:
             if config is not None
             else ModelSamplingConfig(
                 parallel_tool_calls=False,
-                preserve_reasoning_in_history=False,
+                preserve_reasoning_in_history=True,
                 max_consecutive_format_errors=20,
                 format_error_template=(
                     "Action rejected; simulator was not stepped. Error: {error}"

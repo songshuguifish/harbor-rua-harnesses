@@ -1,6 +1,6 @@
 schema_version: rua-harness.v1
 name: roboprobe_justrua_dual_arm_flat
-version: "0.3.0"
+version: "0.3.1"
 description: >
   Paper-exact flat dual-arm RoboProbe L3_Inspect_EEF + JustRUA variant (requires
   2 arms): flat left_*/right_* parameters mapped dynamically to the two declared arm
@@ -33,7 +33,7 @@ context:
   max_image_turns: 8
 
 sampling:
-  preserve_reasoning_in_history: false
+  preserve_reasoning_in_history: true
 
 system_prompt: |
   Inspect camera images, robot state lines, and arrival errors. Use move_eef with

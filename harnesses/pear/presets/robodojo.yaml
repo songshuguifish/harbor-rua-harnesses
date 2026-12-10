@@ -1,6 +1,6 @@
 extends: ../harness.yaml
 name: pear_delta_robodojo
-version: "0.5.0"
+version: "0.5.1"
 description: >
   Paper-exact PEAR preset for RoboDojo dual-arm environments (mit-han-lab/pear):
   extends the universal PEAR harness with min_arms=2 and official RoboDojo

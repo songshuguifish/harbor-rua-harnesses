@@ -1,6 +1,6 @@
 schema_version: rua-harness.v1
 name: stitched_multiview
-version: "0.3.0"
+version: "0.3.1"
 description: >
   User-authored visual & context hook harness: stitches all camera views side-by-side
   via observation.image_transform and retains Turn 0 + latest image via
@@ -21,7 +21,7 @@ context:
   messages_transform: ./stitch_transform.py:keep_first_and_latest_image
 
 sampling:
-  preserve_reasoning_in_history: false
+  preserve_reasoning_in_history: true
 
 system_prompt: |
   You see ONE horizontally stitched composite image combining all camera views from

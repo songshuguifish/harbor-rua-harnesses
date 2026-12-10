@@ -1,6 +1,6 @@
 schema_version: rua-harness.v1
 name: roboprobe_justrua
-version: "0.3.0"
+version: "0.3.1"
 description: >
   Embodiment-agnostic RoboProbe L3_Inspect_EEF + JustRUA harness: multi-arm move_eef
   (20-step truncation) supporting any declared arm names, flat-line RPY-deg observations
@@ -33,7 +33,7 @@ context:
   max_image_turns: 8
 
 sampling:
-  preserve_reasoning_in_history: false
+  preserve_reasoning_in_history: true
 
 system_prompt: |
   Inspect camera images, robot state lines, and arrival errors. Use move_eef with

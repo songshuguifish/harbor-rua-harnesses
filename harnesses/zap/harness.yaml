@@ -1,6 +1,6 @@
 schema_version: rua-harness.v1
 name: zap
-version: "0.4.0"
+version: "0.4.1"
 description: >
   Paper-faithful 5-tool ZAP harness (arXiv:2610.35817): simultaneous single/dual-arm
   move_to with (slot_yaw, tilt, tilt_dir) deg, multi-arm set_gripper, change_query,
@@ -40,7 +40,7 @@ context:
   max_image_turns: 6
 
 sampling:
-  preserve_reasoning_in_history: false
+  preserve_reasoning_in_history: true
 
 system_prompt: |
   You control the robot using five minimal tools: move_to, set_gripper, change_query,

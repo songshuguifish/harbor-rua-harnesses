@@ -1,6 +1,6 @@
 schema_version: rua-harness.v1
 name: robolab_agent_eef
-version: "0.1.0"
+version: "0.1.1"
 description: >
   Official NVIDIA RoboLab Astranomy SOTA direct-robot-control harness (Agent-EEF with
   gripper_camera_geometry_prompt). Emits one complete absolute EEF target held for
@@ -24,7 +24,7 @@ observation:
 
 sampling:
   parallel_tool_calls: false
-  preserve_reasoning_in_history: false
+  preserve_reasoning_in_history: true
   max_consecutive_format_errors: 20
   format_error_template: "Action rejected; simulator was not stepped. Error: {error}"
 

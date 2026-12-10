@@ -1,6 +1,6 @@
 schema_version: rua-harness.v1
 name: trajectory_act
-version: "0.2.0"
+version: "0.2.1"
 description: >
   Embodiment-agnostic Trajectory-Act harness (full image history, dynamic camera
   observations with fixed-world-frame XYZ/pi State JSON, and isomorphic act/finished
@@ -16,7 +16,7 @@ requirements:
 
 sampling:
   parallel_tool_calls: false
-  preserve_reasoning_in_history: false
+  preserve_reasoning_in_history: true
   max_consecutive_format_errors: 20
   format_error_template: "Action rejected; no arm moved. Error: {error}"
 

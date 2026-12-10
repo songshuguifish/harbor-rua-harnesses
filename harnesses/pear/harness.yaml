@@ -1,6 +1,6 @@
 schema_version: rua-harness.v1
 name: pear_delta
-version: "0.5.0"
+version: "0.5.1"
 description: >
   Paper-faithful, embodiment-agnostic PEAR harness (mit-han-lab/pear): supports both
   single-arm (e.g. LIBERO) and multi-arm (e.g. RoboDojo / RoboLab) embodiments via
@@ -66,7 +66,7 @@ context:
 sampling:
   # Model-specific decoding params (temperature, top_p, reasoning_effort, etc.)
   # are passed per-model via Robot1Options (--ak reasoning_effort=xhigh).
-  preserve_reasoning_in_history: false
+  preserve_reasoning_in_history: true
   max_consecutive_format_errors: 3
 
 system_prompt: |

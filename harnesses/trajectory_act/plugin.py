@@ -436,7 +436,7 @@ class TrajectoryActHarness:
     def __init__(self, config: HarnessConfig | None = None) -> None:
         self._config = config
         self.name: str = config.name if config is not None else "trajectory_act"
-        self.version: str = config.version if config is not None else "0.2.0"
+        self.version: str = config.version if config is not None else "0.2.1"
         self.response_mode: Literal["tool_calls", "json_block", "text"] = "tool_calls"
         self.max_image_turns: int | None = (
             config.context.max_image_turns if config is not None else None

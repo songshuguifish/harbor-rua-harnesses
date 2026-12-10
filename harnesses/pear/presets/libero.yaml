@@ -1,6 +1,6 @@
 extends: ../harness.yaml
 name: pear_delta_libero
-version: "0.5.0"
+version: "0.5.1"
 description: >
   Paper-exact PEAR preset for LIBERO (unmirrored vertical-flip frames): extends the
   embodiment-agnostic PEAR harness with inline LIBERO camera-axis notes for simulator

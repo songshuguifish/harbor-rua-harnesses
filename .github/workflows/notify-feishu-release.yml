@@ -2,8 +2,6 @@ name: Notify Feishu Release
 
 on:
   push:
-    branches:
-      - main
     tags:
       - "v*"
   workflow_dispatch:
@@ -13,6 +11,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Checkout repository history for tag changelog
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Send Chinese Feishu release card
         env:
           FEISHU_RELEASE_WEBHOOK: ${{ secrets.FEISHU_RELEASE_WEBHOOK }}
@@ -33,6 +36,7 @@ jobs:
           import json
           import os
           import re
+          import subprocess
           import time
           import urllib.request
           from datetime import datetime, timezone
@@ -46,37 +50,41 @@ jobs:
           repo = os.environ["GH_REPO"]
           repo_short = repo.split("/")[-1]
           ref_name = os.environ["GH_REF_NAME"]
-          ref_type = os.environ.get("GH_REF_TYPE", "branch")
+          ref_type = os.environ.get("GH_REF_TYPE", "tag")
           actor = os.environ["GH_ACTOR"]
           repo_url = f"{os.environ['GH_SERVER_URL']}/{repo}"
 
-          event_path = os.environ.get("GITHUB_EVENT_PATH", "")
-          event = {}
-          if event_path and os.path.isfile(event_path):
-              with open(event_path, encoding="utf-8") as fh:
-                  event = json.load(fh)
+          def run_git(args):
+              try:
+                  return subprocess.run(
+                      ["git", *args], check=True, capture_output=True, text=True
+                  ).stdout.strip()
+              except Exception:
+                  return ""
 
-          compare_url = event.get("compare") or repo_url
-          raw_commits = event.get("commits") or []
-          subjects = [
-              str(c.get("message", "")).splitlines()[0].strip()
-              for c in raw_commits[:15]
-              if str(c.get("message", "")).strip()
+          tags = [
+              t.strip()
+              for t in run_git(["tag", "--list", "v*", "--sort=-creatordate"]).splitlines()
+              if t.strip()
           ]
-          if not subjects:
-              head_msg = str((event.get("head_commit") or {}).get("message", "")).splitlines()
-              if head_msg and head_msg[0].strip():
-                  subjects = [head_msg[0].strip()]
+          prev_tag = next((t for t in tags if t != ref_name), "")
+          rev_range = f"{prev_tag}..HEAD" if prev_tag else "HEAD"
+          subjects = [
+              ln.strip()
+              for ln in run_git(["log", rev_range, "--no-merges", "--pretty=format:%s", "-n15"]).splitlines()
+              if ln.strip()
+          ]
 
-          # Skip pure workflow-only self-maintenance pushes unless tagged or manually dispatched.
-          if ref_type != "tag" and raw_commits:
-              touched = set()
-              for c in raw_commits:
-                  for key in ("added", "modified", "removed"):
-                      touched.update(c.get(key) or [])
-              if touched and all(p == ".github/workflows/notify-feishu-release.yml" for p in touched):
-                  print("Only notify-feishu-release.yml changed; skipping noisy self-notification.")
-                  raise SystemExit(0)
+          # Prefer Chinese annotated tag notes if provided.
+          tag_notes_raw = run_git(["tag", "-l", "--format=%(contents)", ref_name]) if ref_type == "tag" else ""
+          cjk_re = re.compile(r"[\u4e00-\u9fff]")
+          tag_notes = []
+          if tag_notes_raw and cjk_re.search(tag_notes_raw):
+              tag_notes = [
+                  ln.strip() if ln.strip().startswith("- ") else f"- {ln.strip()}"
+                  for ln in tag_notes_raw.splitlines()
+                  if ln.strip()
+              ][:8]
 
           conv_re = re.compile(
               r"^(?P<ctype>feat|fix|perf|refactor|docs|chore|ci|test|build)"
@@ -99,10 +107,10 @@ jobs:
           llm_model = os.environ.get("FEISHU_SUMMARY_LLM_MODEL", "gpt-4.1-mini").strip()
 
           breaking = []
-          changed = []
+          changed = list(tag_notes)
           fallback = []
 
-          if llm_key and llm_url and subjects:
+          if not changed and llm_key and llm_url and subjects:
               try:
                   prompt = (
                       f"请将以下 {repo_short} ({ref_name}) 的提交记录整理为 2~5 条简洁自然的中文更新要点。"
@@ -153,20 +161,28 @@ jobs:
               if not changed and fallback:
                   changed = fallback[:8]
               if not changed:
-                  changed = [f"- 已更新 `{ref_name}`。"]
+                  changed = [f"- 已发布 `{ref_name}`。"]
+
+          # Consistent track badge color per component so Feishu search filters cleanly.
+          if "harness" in repo_short:
+              track_label, track_color = "Harness", "purple"
+          elif any(k in repo_short for k in ("libero", "robodojo", "robolab")):
+              track_label, track_color = "仿真环境", "orange"
+          else:
+              track_label, track_color = "版本发布", "blue"
 
           date_text = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-          badge = "版本发布" if ref_type == "tag" else "主干更新"
-          badge_color = "green" if ref_type == "tag" else "neutral"
           title = f"{repo_short} · {ref_name}"
 
           elements = []
           if breaking:
               elements.append({"tag": "markdown", "content": "**破坏性变更**\n" + "\n".join(breaking[:8])})
           elements.append({"tag": "markdown", "content": "**本次更新**\n" + "\n".join(changed[:8])})
+
           footer_links = []
-          if compare_url and compare_url != repo_url:
-              footer_links.append(f"[变更对比]({compare_url})")
+          if prev_tag:
+              footer_links.append(f"[变更对比]({repo_url}/compare/{prev_tag}...{ref_name})")
+          footer_links.append(f"[发布列表]({repo_url}/releases)")
           footer_links.append(f"[仓库主页]({repo_url})")
           elements.append(
               {
@@ -182,14 +198,14 @@ jobs:
                   "update_multi": True,
                   "width_mode": "default",
                   "enable_forward": True,
-                  "summary": {"content": f"{title}（{date_text}）"},
+                  "summary": {"content": f"[{track_label}] {title}（{date_text}）"},
               },
               "header": {
                   "title": {"tag": "plain_text", "content": title},
                   "subtitle": {"tag": "plain_text", "content": f"{date_text} · 发布人 {actor}"},
                   "template": "default",
                   "text_tag_list": [
-                      {"tag": "text_tag", "text": {"tag": "plain_text", "content": badge}, "color": badge_color}
+                      {"tag": "text_tag", "text": {"tag": "plain_text", "content": track_label}, "color": track_color}
                   ],
               },
               "body": {

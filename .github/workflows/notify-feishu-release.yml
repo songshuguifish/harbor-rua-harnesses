@@ -6,17 +6,20 @@ on:
       - main
     tags:
       - "v*"
+  workflow_dispatch:
 
 jobs:
   notify-feishu:
-    if: ${{ secrets.FEISHU_RELEASE_WEBHOOK != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Send GitHub-Release-style Feishu Card 2.0
+      - name: Send Chinese Feishu release card
         env:
           FEISHU_RELEASE_WEBHOOK: ${{ secrets.FEISHU_RELEASE_WEBHOOK }}
           FEISHU_RELEASE_WEBHOOK_SECRET: ${{ secrets.FEISHU_RELEASE_WEBHOOK_SECRET }}
+          FEISHU_SUMMARY_LLM_URL: ${{ secrets.FEISHU_SUMMARY_LLM_URL }}
+          FEISHU_SUMMARY_LLM_KEY: ${{ secrets.FEISHU_SUMMARY_LLM_KEY }}
+          FEISHU_SUMMARY_LLM_MODEL: ${{ secrets.FEISHU_SUMMARY_LLM_MODEL }}
           GH_REPO: ${{ github.repository }}
           GH_REF_NAME: ${{ github.ref_name }}
           GH_REF_TYPE: ${{ github.ref_type }}
@@ -34,7 +37,11 @@ jobs:
           import urllib.request
           from datetime import datetime, timezone
 
-          webhook = os.environ["FEISHU_RELEASE_WEBHOOK"].strip()
+          webhook = os.environ.get("FEISHU_RELEASE_WEBHOOK", "").strip()
+          if not webhook:
+              print("FEISHU_RELEASE_WEBHOOK is not set; skipping Feishu notification.")
+              raise SystemExit(0)
+
           secret = os.environ.get("FEISHU_RELEASE_WEBHOOK_SECRET", "").strip()
           repo = os.environ["GH_REPO"]
           repo_short = repo.split("/")[-1]
@@ -51,56 +58,120 @@ jobs:
 
           compare_url = event.get("compare") or repo_url
           raw_commits = event.get("commits") or []
+          subjects = [
+              str(c.get("message", "")).splitlines()[0].strip()
+              for c in raw_commits[:15]
+              if str(c.get("message", "")).strip()
+          ]
+          if not subjects:
+              head_msg = str((event.get("head_commit") or {}).get("message", "")).splitlines()
+              if head_msg and head_msg[0].strip():
+                  subjects = [head_msg[0].strip()]
+
+          # Skip pure workflow-only self-maintenance pushes unless tagged or manually dispatched.
+          if ref_type != "tag" and raw_commits:
+              touched = set()
+              for c in raw_commits:
+                  for key in ("added", "modified", "removed"):
+                      touched.update(c.get(key) or [])
+              if touched and all(p == ".github/workflows/notify-feishu-release.yml" for p in touched):
+                  print("Only notify-feishu-release.yml changed; skipping noisy self-notification.")
+                  raise SystemExit(0)
+
           conv_re = re.compile(
               r"^(?P<ctype>feat|fix|perf|refactor|docs|chore|ci|test|build)"
               r"(?P<scope>\([^)]+\))?(?P<breaking>!)?:[ \t]*(?P<desc>.+)$"
           )
+          zh_map = {
+              "feat": "新特性",
+              "fix": "修复",
+              "perf": "性能",
+              "refactor": "重构",
+              "docs": "文档",
+              "chore": "工程",
+              "ci": "CI",
+              "test": "测试",
+              "build": "构建",
+          }
+
+          llm_key = os.environ.get("FEISHU_SUMMARY_LLM_KEY", "").strip()
+          llm_url = os.environ.get("FEISHU_SUMMARY_LLM_URL", "").strip()
+          llm_model = os.environ.get("FEISHU_SUMMARY_LLM_MODEL", "gpt-4.1-mini").strip()
 
           breaking = []
           changed = []
           fallback = []
-          for c in raw_commits[:12]:
-              subj = str(c.get("message", "")).splitlines()[0].strip()
-              if not subj:
-                  continue
-              m = conv_re.match(subj)
-              if m:
-                  ctype = m.group("ctype")
-                  scope = m.group("scope") or ""
-                  bullet = f"- `{ctype}{scope}` {m.group('desc').strip()}"
-                  if m.group("breaking"):
-                      breaking.append(bullet)
-                  elif ctype in ("chore", "ci", "test"):
-                      fallback.append(bullet)
-                  else:
-                      changed.append(bullet)
-              else:
-                  changed.append(f"- {subj}")
 
-          if not changed and fallback:
-              changed = fallback[:8]
+          if llm_key and llm_url and subjects:
+              try:
+                  prompt = (
+                      f"请将以下 {repo_short} ({ref_name}) 的提交记录整理为 2~5 条简洁自然的中文更新要点。"
+                      "每条以 `- ` 开头，不保留英文 commit 前缀，仅输出列表：\n"
+                      + "\n".join(f"- {s}" for s in subjects)
+                  )
+                  llm_req = urllib.request.Request(
+                      llm_url,
+                      data=json.dumps(
+                          {
+                              "model": llm_model,
+                              "temperature": 0.2,
+                              "max_tokens": 512,
+                              "messages": [
+                                  {"role": "system", "content": "你是严谨的中文版本发布说明撰写助手。"},
+                                  {"role": "user", "content": prompt},
+                              ],
+                          },
+                          ensure_ascii=False,
+                      ).encode("utf-8"),
+                      headers={
+                          "Content-Type": "application/json; charset=utf-8",
+                          "Authorization": f"Bearer {llm_key}",
+                      },
+                      method="POST",
+                  )
+                  with urllib.request.urlopen(llm_req, timeout=12) as resp:
+                      content = json.loads(resp.read().decode("utf-8", errors="replace"))["choices"][0]["message"]["content"]
+                  changed = [ln.strip() for ln in content.splitlines() if ln.strip().startswith("- ")][:6]
+              except Exception as exc:
+                  print("LLM summary skipped:", exc)
+
           if not changed:
-              head_msg = str((event.get("head_commit") or {}).get("message", "")).splitlines()
-              first = head_msg[0].strip() if head_msg else f"更新 {ref_name}"
-              changed = [f"- {first}"]
+              for subj in subjects:
+                  m = conv_re.match(subj)
+                  if m:
+                      ctype = m.group("ctype")
+                      label = zh_map.get(ctype, "更新")
+                      bullet = f"- **[{label}]** {m.group('desc').strip()}"
+                      if m.group("breaking"):
+                          breaking.append(bullet)
+                      elif ctype in ("chore", "ci", "test"):
+                          fallback.append(bullet)
+                      else:
+                          changed.append(bullet)
+                  else:
+                      changed.append(f"- {subj}")
+              if not changed and fallback:
+                  changed = fallback[:8]
+              if not changed:
+                  changed = [f"- 已更新 `{ref_name}`。"]
 
           date_text = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-          badge = "Latest" if ref_type == "tag" else "main"
+          badge = "版本发布" if ref_type == "tag" else "主干更新"
           badge_color = "green" if ref_type == "tag" else "neutral"
           title = f"{repo_short} · {ref_name}"
 
           elements = []
           if breaking:
-              elements.append({"tag": "markdown", "content": "**Breaking Changes**\n" + "\n".join(breaking[:8])})
-          elements.append({"tag": "markdown", "content": "**What's Changed**\n" + "\n".join(changed[:8])})
-          elements.append({"tag": "hr"})
+              elements.append({"tag": "markdown", "content": "**破坏性变更**\n" + "\n".join(breaking[:8])})
+          elements.append({"tag": "markdown", "content": "**本次更新**\n" + "\n".join(changed[:8])})
+          footer_links = []
+          if compare_url and compare_url != repo_url:
+              footer_links.append(f"[变更对比]({compare_url})")
+          footer_links.append(f"[仓库主页]({repo_url})")
           elements.append(
               {
                   "tag": "markdown",
-                  "content": (
-                      f"<font color='grey'>Full Changelog: </font>[Compare Changes]({compare_url})"
-                      f"  ·  [Repository]({repo_url})"
-                  ),
+                  "content": "  ·  ".join(footer_links),
                   "text_size": "notation",
               }
           )
@@ -111,11 +182,11 @@ jobs:
                   "update_multi": True,
                   "width_mode": "default",
                   "enable_forward": True,
-                  "summary": {"content": f"{title} ({date_text})"},
+                  "summary": {"content": f"{title}（{date_text}）"},
               },
               "header": {
                   "title": {"tag": "plain_text", "content": title},
-                  "subtitle": {"tag": "plain_text", "content": f"{date_text} · pushed by {actor}"},
+                  "subtitle": {"tag": "plain_text", "content": f"{date_text} · 发布人 {actor}"},
                   "template": "default",
                   "text_tag_list": [
                       {"tag": "text_tag", "text": {"tag": "plain_text", "content": badge}, "color": badge_color}

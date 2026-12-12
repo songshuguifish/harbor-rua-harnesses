@@ -37,7 +37,7 @@ When benchmark presets or per-task tweaks are needed, harnesses compose cleanly 
 - `mixins/python_scratchpad.yaml` — Adds a persistent `run_python` scratchpad tool (+ `numpy`/`pillow` runtime check) to any tool-calling harness.
 - `mixins/stitched_multiview.yaml` — Layers horizontal camera stitching + Turn-0/latest image retention hooks onto any harness.
 
-> Paper-exact benchmark presets live under `harnesses/pear/presets/`, `harnesses/trajectory_act/presets/` (`libero.yaml`, `robodojo.yaml`, `robolab.yaml`), and `harnesses/robolab_agent_eef/presets/` (`baseline.yaml`) using `extends: ../harness.yaml`.
+> Paper-exact benchmark presets live under `harnesses/pear/presets/`, `harnesses/trajectory_act/presets/` (`libero.yaml`, `robodojo.yaml`, `robolab.yaml`, `robouniverse.yaml`), and `harnesses/robolab_agent_eef/presets/` (`baseline.yaml`) using `extends: ../harness.yaml`.
 
 ## Usage with Harbor (`robot-1`)
 

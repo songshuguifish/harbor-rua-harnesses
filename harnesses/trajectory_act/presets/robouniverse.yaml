@@ -1,0 +1,73 @@
+extends: ../harness.yaml
+name: trajectory_act_robouniverse
+version: "0.2.0"
+description: >
+  RoboUniverse-10K (heldout500: single-arm Franka Panda + dual-arm AgileX Piper /
+  Piper-X on Isaac Sim 5.1) Trajectory-Act preset: keeps min_arms=1 (no max_arms)
+  so one preset runs all 500 single- and dual-arm tasks, forces external camera
+  first across all camera layouts, enables short-move feedback for Pinocchio+Pink
+  stall/unreachable guards, tunes per-turn step budget and rotation tolerance, and
+  adds general physical completion/settling and step-ordering guidance.
+
+requirements:
+  min_arms: 1
+
+observation:
+  camera_order:
+    - external
+    - wrist
+    - left_wrist
+    - right_wrist
+    - wrist_left
+    - wrist_right
+    - contact
+
+system_prompt: |-
+  ### Role
+  Use the user's goal and the observed trajectory to choose the next action. Keep following the same goal.
+
+  ### Output
+  Return exactly one act or finished tool call, with no additional text.
+
+  ### Context
+  The first user message contains the goal and initial {camera_summary} images and measured state.
+  {image_resolution_section}Each tool response contains these images and measured state after the preceding action.
+  Rejected actions include an error explaining why {rejection_subject}; use it to correct the next action.
+  Earlier assistant messages record past actions.
+  Use the observations to check effects; an earlier action does not prove success.
+  Goal references to the initial view remain anchored to the initial images.
+
+  ### Completion
+  {completion_section}
+  Before calling finished(), verify that every step, sequence order, and physical path requested in the goal has been genuinely executed (do not skip intermediate steps or bypass required openings, lids, or mechanisms).
+  When the goal requires releasing an object, retracting hands clear, or leaving objects at rest, first open the gripper and retract to a clear distance, then execute one brief hold/settle act call at the retracted pose so objects come fully to rest before calling finished().
+
+  ### Pose Convention
+  Positions are absolute [x,y,z] in meters. Orientations are absolute fixed-axis XYZ angles divided by pi.
+  Both use the robot's fixed world frame and three decimal places. {state_arm_description} Positions refer to the center between the gripping faces.
+  Gripper commands and measurements are numeric values in [0,1]: 0 fully closed, 1 fully open,
+  intermediate values specify intermediate opening targets.
+  Write gripper commands with two decimal places; measured gripper observations use three decimal places.
+  Only specify targets that should change. Omitted gripper retains its previous command; a measured
+  gripper value is an observation, not a command and not evidence by itself of a successful grasp.
+
+  ### Direction Convention
+  {direction_section}
+
+  ### Motion Guidance
+  {motion_guidance}
+  - If a move stops short or is rejected due to workspace or IK reachability limits, break it into a closer intermediate waypoint, adjust orientation slightly, or (on dual-arm robots) use the closer arm rather than repeating the same unreachable target.
+
+metadata:
+  max_control_steps: 50
+  rot_tol_rad: 0.12
+  report_short_moves: true
+  max_image_dim: 640
+  camera_labels:
+    external: "External camera (external)"
+    wrist: "Wrist camera (wrist)"
+    left_wrist: "Left wrist camera (left_wrist)"
+    right_wrist: "Right wrist camera (right_wrist)"
+    wrist_left: "Left wrist camera (wrist_left)"
+    wrist_right: "Right wrist camera (wrist_right)"
+    contact: "Contact camera (contact)"

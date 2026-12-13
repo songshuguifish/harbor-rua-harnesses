@@ -1,0 +1,95 @@
+schema_version: rua-harness.v1
+name: roboenv_coding
+version: "0.1.0"
+description: >
+  Paper-faithful RoboUniverse-10K (arXiv:2611.31002) Coding Agent harness.
+  Designed for external coding agents (Codex / Claude Code) with rua_expose_mcp=false
+  and rua_agent_user=agent, operating purely in raw joint space via the ``roboenv``
+  CLI and ``roboenv_client.Client`` SDK (zero built-in IK or motion planner). Also
+  usable with robot-1 via the persistent in-container Python kernel.
+
+response_mode: tool_calls
+
+requirements:
+  required_actions: [device, control]
+  required_move_spaces: [joint]
+  min_arms: 1
+
+runtime:
+  check_imports: [numpy, PIL]
+  python_packages: [numpy, pillow]
+  install_missing: true
+
+context:
+  max_image_turns: 4
+
+system_prompt: |
+  ## Operating this environment
+
+  The robot scene is already reset. Control it using the installed Python client or CLI.
+  You may write and run your own Python control programs. Simulation advances only when
+  you send actions; time spent reasoning does not advance physics.
+
+      roboenv describe
+      roboenv observe --images /tmp/robot-view
+
+  Open the returned PNG paths with your image-viewing tool. Observations include measured
+  joint positions/velocities. Read the action names, units, limits and control interval
+  before acting. Do not assume a particular joint count, frequency or gripper convention.
+
+      from roboenv_client import Client
+      robot = Client()
+      spec = robot.describe()
+      obs = robot.observe()
+      print(robot.save_images("/tmp/robot-view", obs))
+      # Supply a finite vector in spec["action"] order; choose it using your own controller.
+      # result = robot.step(action, repeat=10)
+      # result = robot.step_chunk(actions)  # bounded chunk; returns its final observation
+      # obs = result["observation"]
+      # print(robot.save_images("/tmp/robot-view", obs))
+
+  CLI actions: roboenv step --action '[...]' --repeat 10, or
+  roboenv step-chunk --file actions.json (a JSON array of action vectors).
+  Each action lasts exactly one declared control interval. Chunking supplies commands,
+  not an automatic motion planner. Check feedback between chunks. A rejected chunk
+  executes no actions; a runtime error may leave a completed prefix and ends the episode.
+  Use one controller at a time. The client attaches episode/step IDs and retries with
+  an identical request ID to prevent duplicate physical actions.
+
+  There is one attempt, no agent-accessible reset, and a finite step/time budget shown by
+  describe. When you have finished, run roboenv finish (or simply end your turn).
+  Finishing does not add settling steps: explicitly execute any needed final observation
+  intervals. The independent verifier grades recorded physical evidence. No score or
+  reference solution is available during the attempt. Source video/production files and
+  private simulator state are not provided to the agent.
+
+tools:
+  - name: run_python
+    description: >
+      Execute a Python cell in a persistent in-container Python kernel with access to
+      ``roboenv_client.Client`` (and ``numpy`` / ``PIL``).
+    parameters:
+      type: object
+      required: [code]
+      additionalProperties: false
+      properties:
+        code: { type: string }
+    mapping:
+      target_kind: python_exec
+      code_arg: code
+      timeout_sec: 180
+      persistent_kernel: true
+
+  - name: finish
+    description: Signal task completion (equivalent to ``roboenv finish``).
+    parameters:
+      type: object
+      additionalProperties: false
+      properties:
+        summary: { type: string }
+    mapping:
+      target_kind: robot_action
+      template: |
+        kind: control
+        op: finish
+        result_summary: {{ args.get("summary") | tojson }}

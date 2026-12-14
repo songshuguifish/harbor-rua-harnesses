@@ -31,6 +31,7 @@ When benchmark presets or per-task tweaks are needed, harnesses compose cleanly 
 | **Stitched Multi-View** | `harnesses/stitched_multiview/harness.yaml` | User visual & context hooks | `tool_calls` | Yes | Yes | None |
 | **Trajectory-Act** | `harnesses/trajectory_act/harness.yaml` | Full-history isomorphic `act`/`finished` | `tool_calls` | Yes | Yes | Optional `pillow` (JPEG) |
 | **RoboLab Agent-EEF** | `harnesses/robolab_agent_eef/harness.yaml` | NVIDIA Astranomy SOTA (`execute_eef_target`, 1–5 step hold + DROID geometry) | `tool_calls` | Yes | Yes | Optional `pillow` (JPEG) |
+| **RoboEnv Coding** | `harnesses/roboenv_coding/harness.yaml` | Official RoboUniverse-10K (`arXiv:2611.31002`) CLI/SDK-native coding-agent (`codex` / `claude-code`) | `tool_calls` | Yes | Yes | `roboenv` CLI/SDK (`rua_expose_mcp: false`) |
 
 ### Reusable Mixins (`mixins/`)
 

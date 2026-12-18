@@ -195,7 +195,7 @@ _CAMERA_ROLE_PRIORITY: dict[str, int] = {
     "wrist": 3,
     "eye_in_hand": 3,
 }
-_JPEG_QUALITY = 95
+_JPEG_QUALITY = 85
 # Exact URDF gripping-face center offset along flange +X matching XPolicyLab/agent-rollout.
 GRASP_POINT_OFFSET_M = 0.1501
 _DEFAULT_ROBODOJO_ADAPTER_TOOL_OFFSET_M = 0.155
@@ -313,16 +313,64 @@ def _append_resolution_to_label(label: str, size: tuple[int, int] | None) -> str
     return f"{label} ({res})"
 
 
+def _inspect_jpeg_size(raw_bytes: bytes) -> tuple[int, int] | None:
+    """Parse ``(width, height)`` from JPEG SOF markers with zero external dependencies."""
+    if len(raw_bytes) < 4 or not raw_bytes.startswith(b"\xff\xd8"):
+        return None
+    pos = 2
+    n = len(raw_bytes)
+    while pos + 1 < n:
+        if raw_bytes[pos] != 0xFF:
+            return None
+        while pos < n and raw_bytes[pos] == 0xFF:
+            pos += 1
+        if pos >= n:
+            return None
+        marker = raw_bytes[pos]
+        pos += 1
+        if marker in (0xD8, 0xD9, 0x01) or (0xD0 <= marker <= 0xD7):
+            continue
+        if pos + 2 > n:
+            return None
+        seg_len = (raw_bytes[pos] << 8) | raw_bytes[pos + 1]
+        if seg_len < 2 or pos + seg_len > n:
+            return None
+        if marker in (
+            0xC0,
+            0xC1,
+            0xC2,
+            0xC3,
+            0xC5,
+            0xC6,
+            0xC7,
+            0xC9,
+            0xCA,
+            0xCB,
+            0xCD,
+            0xCE,
+            0xCF,
+        ):
+            if seg_len < 7:
+                return None
+            h = (raw_bytes[pos + 3] << 8) | raw_bytes[pos + 4]
+            w = (raw_bytes[pos + 5] << 8) | raw_bytes[pos + 6]
+            return (w, h) if w > 0 and h > 0 else None
+        pos += seg_len
+    return None
+
+
 def _encode_jpeg_if_available(
     raw_bytes: bytes,
     *,
     max_image_dim: int | None = None,
+    jpeg_quality: int = _JPEG_QUALITY,
 ) -> tuple[bytes, str, tuple[int, int]] | None:
     """Convert raw image bytes to JPEG (with optional aspect-preserving resize) when Pillow is installed."""
     try:
         pil_image: Any = importlib.import_module("PIL.Image")
     except ImportError:
         return None
+    q = max(1, min(100, int(jpeg_quality)))
     with pil_image.open(io.BytesIO(raw_bytes)) as img:
         rgb = img.convert("RGB")
         if max_image_dim is not None and max_image_dim > 0:
@@ -330,7 +378,7 @@ def _encode_jpeg_if_available(
             rgb.thumbnail((int(max_image_dim), int(max_image_dim)), resampling.BILINEAR)
         out_size = (int(rgb.width), int(rgb.height))
         buf = io.BytesIO()
-        rgb.save(buf, format="JPEG", quality=_JPEG_QUALITY)
+        rgb.save(buf, format="JPEG", quality=q)
         return buf.getvalue(), "image/jpeg", out_size
 
 
@@ -754,6 +802,10 @@ class TrajectoryActHarness:
             raise ValueError(f"max_image_dim must be positive, got {raw_max_dim!r}")
         return max_image_dim
 
+    def _resolve_jpeg_quality(self) -> int:
+        raw_q = self._metadata.get("jpeg_quality", _JPEG_QUALITY)
+        return max(1, min(100, int(raw_q)))
+
     def _include_image_resolution(self) -> bool:
         val = self._metadata.get("include_image_resolution", True)
         return bool(val)
@@ -791,15 +843,44 @@ class TrajectoryActHarness:
             parts.append(TextPart(text=f"### Goal\n{goal}\n\n"))
 
         max_image_dim = self._resolve_max_image_dim()
+        jpeg_quality = self._resolve_jpeg_quality()
         include_res = self._include_image_resolution()
         spec_cam_by_name = {c.name: c for c in spec.cameras}
 
         raw_images = camera_images or {}
         cam_entries = self._resolve_camera_entries(list(obs.cameras.keys()), spec)
         for cam_name, label in cam_entries:
+            obs_cam = obs.cameras[cam_name]
             cam_bytes = raw_images.get(cam_name)
+            passthrough_size = (
+                _inspect_jpeg_size(cam_bytes)
+                if cam_bytes is not None and obs_cam.image_path
+                else None
+            )
+            if passthrough_size is not None and (
+                max_image_dim is None or max(passthrough_size) <= max_image_dim
+            ):
+                display_label = (
+                    _append_resolution_to_label(label, passthrough_size)
+                    if include_res
+                    else label
+                )
+                parts.append(TextPart(text=f"{display_label}: "))
+                parts.append(
+                    ImagePart(
+                        path=obs_cam.image_path,
+                        mime_type="image/jpeg",
+                        camera_name=cam_name,
+                    )
+                )
+                continue
+
             encoded = (
-                _encode_jpeg_if_available(cam_bytes, max_image_dim=max_image_dim)
+                _encode_jpeg_if_available(
+                    cam_bytes,
+                    max_image_dim=max_image_dim,
+                    jpeg_quality=jpeg_quality,
+                )
                 if cam_bytes is not None
                 else None
             )
@@ -819,7 +900,6 @@ class TrajectoryActHarness:
                     )
                 )
             else:
-                obs_cam = obs.cameras[cam_name]
                 spec_cam = spec_cam_by_name.get(cam_name)
                 fallback_w = obs_cam.width or (spec_cam.width if spec_cam else None)
                 fallback_h = obs_cam.height or (spec_cam.height if spec_cam else None)

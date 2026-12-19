@@ -294,6 +294,52 @@ def quat_to_extrinsic_xyz_deg(q: QuatWXYZ) -> tuple[float, float, float]:
     return (out[0], out[1], out[2])
 
 
+def _inspect_jpeg_size(raw_bytes: bytes) -> tuple[int, int] | None:
+    """Parse ``(width, height)`` from JPEG SOF markers with zero external dependencies."""
+    if len(raw_bytes) < 4 or not raw_bytes.startswith(b"\xff\xd8"):
+        return None
+    pos = 2
+    n = len(raw_bytes)
+    while pos + 1 < n:
+        if raw_bytes[pos] != 0xFF:
+            return None
+        while pos < n and raw_bytes[pos] == 0xFF:
+            pos += 1
+        if pos >= n:
+            return None
+        marker = raw_bytes[pos]
+        pos += 1
+        if marker in (0xD8, 0xD9, 0x01) or (0xD0 <= marker <= 0xD7):
+            continue
+        if pos + 2 > n:
+            return None
+        seg_len = (raw_bytes[pos] << 8) | raw_bytes[pos + 1]
+        if seg_len < 2 or pos + seg_len > n:
+            return None
+        if marker in (
+            0xC0,
+            0xC1,
+            0xC2,
+            0xC3,
+            0xC5,
+            0xC6,
+            0xC7,
+            0xC9,
+            0xCA,
+            0xCB,
+            0xCD,
+            0xCE,
+            0xCF,
+        ):
+            if seg_len < 7:
+                return None
+            h = (raw_bytes[pos + 3] << 8) | raw_bytes[pos + 4]
+            w = (raw_bytes[pos + 5] << 8) | raw_bytes[pos + 6]
+            return (w, h) if w > 0 and h > 0 else None
+        pos += seg_len
+    return None
+
+
 def _resize_jpeg_if_available(
     raw_bytes: bytes,
     *,
@@ -851,7 +897,25 @@ class RobolabAgentEEFHarness:
                     )
                 )
             )
+            obs_cam = obs.cameras[cam_name]
             cam_bytes = raw_images.get(cam_name)
+            passthrough_size = (
+                _inspect_jpeg_size(cam_bytes)
+                if cam_bytes is not None and obs_cam.image_path
+                else None
+            )
+            if (
+                passthrough_size is not None
+                and max(passthrough_size) <= self._image_size
+            ):
+                parts.append(
+                    ImagePart(
+                        path=obs_cam.image_path,
+                        mime_type="image/jpeg",
+                        camera_name=cam_name,
+                    )
+                )
+                continue
             encoded = (
                 _resize_jpeg_if_available(
                     cam_bytes,
@@ -873,7 +937,7 @@ class RobolabAgentEEFHarness:
             else:
                 parts.append(
                     ImagePart(
-                        path=obs.cameras[cam_name].image_path,
+                        path=obs_cam.image_path,
                         camera_name=cam_name,
                     )
                 )

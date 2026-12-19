@@ -1613,3 +1613,79 @@ def test_trajectory_act_robolab_resizes_1280x720_to_640x360() -> None:
         assert p.data is not None and p.mime_type == "image/jpeg"
         with Image.open(io.BytesIO(p.data)) as out_im:
             assert out_im.size == (1280, 720)
+
+
+def _minimal_jpeg_with_size(width: int, height: int) -> bytes:
+    """Construct a minimal valid JPEG header (SOI + SOF0 + EOI) without Pillow."""
+    import struct
+
+    sof0_payload = (
+        struct.pack(">BHHB", 8, height, width, 3)
+        + b"\x01\x11\x00\x02\x11\x01\x03\x11\x01"
+    )
+    sof0 = b"\xff\xc0" + struct.pack(">H", len(sof0_payload) + 2) + sof0_payload
+    return b"\xff\xd8" + sof0 + b"\xff\xd9"
+
+
+def test_jpeg_q85_default_and_passthrough_fast_path() -> None:
+    spec, obs = _make_robolab_droid_spec_and_obs()
+
+    small_jpg = _minimal_jpeg_with_size(640, 360)
+    small_images = {cam: small_jpg for cam in obs.cameras}
+
+    robolab_h = load_harness(
+        HARNESSES_DIR / "trajectory_act" / "presets" / "robolab.yaml"
+    )
+    assert robolab_h._resolve_jpeg_quality() == 85
+
+    # Already-JPEG within max_image_dim=640 passes through by path with zero re-encoding
+    fmt_pass = robolab_h.format_observation(
+        obs, spec, camera_images=small_images, turn_index=0
+    )
+    pass_texts = [p.text for p in fmt_pass.parts if isinstance(p, TextPart)]
+    assert pass_texts[1:4] == [
+        "Left shoulder camera (over_shoulder_left_camera, 640x360): ",
+        "Right shoulder camera (over_shoulder_right_camera, 640x360): ",
+        "Wrist camera (wrist_cam, 640x360): ",
+    ]
+    pass_parts = [p for p in fmt_pass.parts if isinstance(p, ImagePart)]
+    assert len(pass_parts) == 3
+    for p in pass_parts:
+        assert p.data is None
+        assert p.path == obs.cameras[p.camera_name].image_path
+        assert p.mime_type == "image/jpeg"
+
+    # robolab_agent_eef also passes through already-JPEG within image_size=640
+    eef_h = load_harness(HARNESSES_DIR / "robolab_agent_eef" / "harness.yaml")
+    fmt_eef = eef_h.format_observation(
+        obs, spec, camera_images=small_images, turn_index=0
+    )
+    eef_parts = [p for p in fmt_eef.parts if isinstance(p, ImagePart)]
+    assert len(eef_parts) == 3
+    for p in eef_parts:
+        assert p.data is None
+        assert p.path == obs.cameras[p.camera_name].image_path
+        assert p.mime_type == "image/jpeg"
+
+    # Optional Pillow resize verification for oversized 1280x720 JPEG
+    try:
+        import io
+
+        from PIL import Image
+    except ImportError:
+        return
+
+    large_buf = io.BytesIO()
+    Image.new("RGB", (1280, 720), color=(90, 120, 150)).save(
+        large_buf, format="JPEG", quality=85
+    )
+    large_images = {cam: large_buf.getvalue() for cam in obs.cameras}
+    fmt_resize = robolab_h.format_observation(
+        obs, spec, camera_images=large_images, turn_index=0
+    )
+    resize_parts = [p for p in fmt_resize.parts if isinstance(p, ImagePart)]
+    assert len(resize_parts) == 3
+    for p in resize_parts:
+        assert p.data is not None and p.mime_type == "image/jpeg"
+        with Image.open(io.BytesIO(p.data)) as out_im:
+            assert out_im.size == (640, 360)
